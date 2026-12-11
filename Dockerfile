@@ -5,9 +5,11 @@
 # and put a tunnel or reverse proxy in front of port 5285.
 FROM node:26-slim
 WORKDIR /app
-RUN corepack enable
+# Node 25+ ships no corepack; npm only bootstraps a pinned pnpm, which does the install.
 COPY package.json pnpm-lock.yaml ./
-RUN pnpm install --frozen-lockfile --prod && rm -rf /root/.cache /root/.local/share/pnpm
+RUN npm install -g pnpm@12.23.0 --no-fund --no-audit \
+ && pnpm install --frozen-lockfile --prod \
+ && npm uninstall -g pnpm && rm -rf /root/.cache /root/.npm /root/.local/share/pnpm
 COPY bin ./bin
 COPY src ./src
 ENV MIST_STATE=/data MIST_PROFILE=public MIST_BIND=0.0.0.0 MIST_PORT=5285 \
