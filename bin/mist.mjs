@@ -32,7 +32,8 @@ const USAGE = `mist — tangible mist: drive a live UI from an agent
 
   A wisp the open internet reaches gets an edge (docs/edge.md):
   mist edge                                  run an edge (MIST_EDGE_WISP, MIST_PUBLIC_URL, MIST_CORE_KEY, ...)
-  mist edge-key                              print this edge's public key (made on first use)
+  mist edge-key [--show]                     print this edge's public key (made on first use;
+                                             --show only reads it, and fails if there is none)
   mist core-key                              print the host's public key, for an edge's MIST_CORE_KEY
   mist link <wisp> <ws(s)://edge/link> --key <edge key> --public-url <url> [--gate-keys <url>]
   mist link <wisp> off                       serve the wisp's browsers through that edge, or stop
@@ -65,7 +66,7 @@ async function main() {
     }
     case 'edge-key': {
       const { edgeKey } = await import('../src/edge/edge.mjs');
-      console.log(edgeKey().publicKey);
+      console.log(edgeKey({ create: !flags.show }).publicKey);
       return;
     }
     case 'core-key': return console.log((await call('GET', '/api/core-key')).key);
@@ -230,7 +231,7 @@ function parse(argv) {
     const a = argv[i];
     if (a.startsWith('--')) {
       const k = a.slice(2);
-      if (k === 'json') flags.json = true;
+      if (k === 'json' || k === 'show') flags[k] = true;
       else flags[k] = argv[++i];
     } else {
       args.push(a);

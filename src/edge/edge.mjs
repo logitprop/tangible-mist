@@ -3,7 +3,7 @@
 // sessions, and relays tab sockets to the core, which dials in on the link port and must
 // prove its key. It holds no credential for anything; see docs/edge.md.
 import { createServer } from 'node:http';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes, createHash } from 'node:crypto';
 import { WebSocketServer } from 'ws';
@@ -25,8 +25,10 @@ const FROM_TABS = new Set(['hb', 'visibility', 'frozen', 'push.subscribe', 'push
 // What is worth keeping while the core is away; heartbeats and eval answers are not.
 const QUEUED = new Set(['msg', 'error', 'push.subscribe', 'push.unsubscribe', 'module.status']);
 
-export function edgeKey() {
-  return loadOrCreateKey(join(cfg.stateDir, 'edge-key.pem'));
+export function edgeKey({ create = true } = {}) {
+  const file = join(cfg.stateDir, 'edge-key.pem');
+  if (!create && !existsSync(file)) throw new Error(`no edge key in ${cfg.stateDir} yet (it is made on first start)`);
+  return loadOrCreateKey(file);
 }
 
 export function startEdge() {

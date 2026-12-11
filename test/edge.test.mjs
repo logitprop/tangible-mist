@@ -121,6 +121,15 @@ test('the link is up, and the core no longer serves the wisp to browsers itself'
   assert.equal(statSync(join(edge.dir, 'edge-key.pem')).mode & 0o777, 0o600, 'and so is the edge\'s');
 });
 
+test('mist edge-key --show reads the key and never makes one', async () => {
+  const show = (dir) => run(process.execPath, ['bin/mist.mjs', 'edge-key', '--show'], { env: { ...process.env, MIST_STATE: dir }, encoding: 'utf8' });
+  assert.equal((await show(edge.dir)).stdout.trim(), edgeKey);
+  const empty = mkdtempSync(join(tmpdir(), 'mist-nokey-'));
+  await assert.rejects(show(empty), /no edge key/);
+  assert.equal(existsSync(join(empty, 'edge-key.pem')), false);
+  rmSync(empty, { recursive: true, force: true });
+});
+
 test('a stranger reaches only the join flow and the fixed files', async () => {
   const status = async (path, init) => (await fetch(edgeUrl + path, { redirect: 'manual', ...init })).status;
   assert.equal(await status('/_/boot.js'), 200);

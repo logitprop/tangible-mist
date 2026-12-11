@@ -56,7 +56,7 @@ COMMANDS
   mist events <wisp> [--since <id>] [--wait <s>] [--json]
 
   For a wisp the open internet reaches (see A PUBLIC WISP below and docs/edge.md):
-  mist edge / mist edge-key                    run an edge, print its public key
+  mist edge / mist edge-key [--show]           run an edge; print its public key (--show: read only)
   mist core-key                                the host's public key, for an edge
   mist link <wisp> <ws(s)://edge/link> --key <edge key> --public-url <url> [--gate-keys <url>]
   mist link <wisp> off                         serve the wisp through that edge, or stop
