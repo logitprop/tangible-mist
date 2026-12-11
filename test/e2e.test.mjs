@@ -74,13 +74,13 @@ const COUNTER = (label) => `
 export default function mount(ctx) {
   const { store } = globalThis;
   store.state.count ??= 0;
-  const b = document.createElement('button');
+  const b = ctx.handoff ?? document.body.appendChild(document.createElement('button'));
   b.id = 'counter';
   const render = () => { b.textContent = '${label} ' + store.state.count; };
   ctx.listen(b, 'click', () => { store.state.count++; ctx.send({ clicked: store.state.count }); });
   ctx.cleanup(store.watch(render));
   render();
-  ctx.root.append(b);
+  return (why) => (why === 'swap' ? b : b.remove());
 }`;
 const count = async (ep) => (await api('POST', `/api/hubs/demo/${ep}/eval`, 'return store.raw().count')).value;
 
@@ -124,21 +124,22 @@ test('the loop: join, push, swap, message, errors, reload, hangs', async (t) => 
     await until('new label', async () => (await page.locator('#counter').textContent()) === 'Clicks: 2');
   });
 
-  await t.test('what a cleanup returns reaches the next version, live and as is', async () => {
-    await push(ep, 'relay-test', `export default (ctx) => {
-      const el = document.createElement('p'); el.id = 'kept'; el.textContent = 'v1'; ctx.root.append(el);
+  await t.test('a module keeps its DOM in place across a swap and hands over live values', async () => {
+    await push(ep, 'kept', `export default (ctx) => {
+      const el = document.createElement('p'); el.id = 'kept'; el.textContent = 'v1'; document.body.append(el);
       const live = { hello: () => 'from v1' };
-      return () => ({ el, live });
+      return (why) => (why === 'swap' ? { el, live } : el.remove());
     }`);
     await page.locator('#kept').waitFor();
-    await push(ep, 'relay-test', `export default (ctx) => {
+    await push(ep, 'kept', `export default (ctx) => {
       const { el, live } = ctx.handoff;
       el.textContent = 'v2 got ' + live.hello() + ' after v' + ctx.module.previous;
-      ctx.root.append(el);
+      return (why) => (why === 'swap' ? { el, live } : el.remove());
     }`);
     await until('handoff', async () => (await page.locator('#kept').textContent().catch(() => '')) === 'v2 got from v1 after v1');
     assert.equal(await page.locator('#kept').count(), 1);
-    await api('DELETE', `/api/hubs/demo/${ep}/modules/relay-test`);
+    await api('DELETE', `/api/hubs/demo/${ep}/modules/kept`);
+    await until('removed', async () => (await page.locator('#kept').count()) === 0);
   });
 
   await t.test('backbone modules hand off too', async () => {
@@ -156,7 +157,7 @@ test('the loop: join, push, swap, message, errors, reload, hangs', async (t) => 
     await api('DELETE', '/api/hubs/demo/backbone/modules/tally');
   });
 
-  await t.test('a failing mount shows a placeholder and is reported with its module', async () => {
+  await t.test('a failing mount is reported with its module and noted in the wrapper\'s corner', async () => {
     await push(ep, 'broken', `export default () => { null.boom; }`);
     await page.getByText('broken@1 failed').waitFor();
     const e = await event((e) => e.type === 'error' && e.module === 'broken', 'error event');
@@ -191,7 +192,7 @@ test('the loop: join, push, swap, message, errors, reload, hangs', async (t) => 
   });
 
   await t.test('backbone code can install code on new endpoints without waking the agent first', async () => {
-    await push('backbone', 'greeter', `export default (ctx) => { ctx.onJoin((e) => { if (e.isNew) ctx.push(e.id, 'hello', "export default (c) => { c.root.textContent = 'hi ' + c.endpoint.identity.name; }"); }); }`);
+    await push('backbone', 'greeter', `export default (ctx) => { ctx.onJoin((e) => { if (e.isNew) ctx.push(e.id, 'hello', "export default (c) => { const p = document.createElement('p'); p.textContent = 'hi ' + c.endpoint.identity.name; document.body.append(p); }"); }); }`);
     const { page: p2 } = await join_('Second');
     await p2.getByText('hi Second').waitFor();
     await p2.close();

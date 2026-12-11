@@ -76,7 +76,7 @@ async function install(name, version) {
     return;
   }
   const prev = modules.get(name);
-  const handoff = prev ? teardown(prev) : undefined;
+  const handoff = prev ? teardown(prev, 'swap') : undefined;
   const inst = { name, version, cleanups: [], main: null };
   modules.set(name, inst);
   const mount = typeof mod.default === 'function' ? mod.default : mod.mount;
@@ -93,15 +93,16 @@ async function install(name, version) {
 function remove(name) {
   const inst = modules.get(name);
   if (!inst) return;
-  teardown(inst);
+  teardown(inst, 'remove');
   modules.delete(name);
 }
 
-// Returns what the module's own cleanup returned: the handoff to its next version.
-function teardown(inst) {
+// why is 'swap' or 'remove'. Returns what the module's own cleanup returned: on a swap,
+// the handoff to its next version.
+function teardown(inst, why) {
   let handoff;
   if (inst.main) {
-    try { handoff = inst.main(); } catch (err) { reportError(err, { module: inst.name, version: inst.version, phase: 'unmount' }); }
+    try { handoff = inst.main(why); } catch (err) { reportError(err, { module: inst.name, version: inst.version, phase: 'unmount' }); }
     inst.main = null;
   }
   for (const fn of inst.cleanups.splice(0).reverse()) {

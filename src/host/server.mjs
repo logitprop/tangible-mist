@@ -52,7 +52,7 @@ export function startServer() {
       if (parts.length === 2 && !url.pathname.endsWith('/')) return redirect(res, `/h/${encodeURIComponent(hub.id)}/`);
       if (parts.length === 2) {
         if (!hub.session(cookie(req))) return page(res, 403, 'Not invited', '<p>Open the invite link you were given to join this hub.</p>');
-        return page(res, 200, hub.id, '<div id="app"></div><script type="module" src="/_/boot.js"></script>', { bare: true });
+        return page(res, 200, hub.id, '<script type="module" src="/_/boot.js"></script>', { bare: true });
       }
     }
 

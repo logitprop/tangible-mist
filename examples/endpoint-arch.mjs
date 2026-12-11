@@ -1,9 +1,8 @@
 const NS = 'http://www.w3.org/2000/svg';
 const COLORS = { code: '#2a6fdb', message: '#1e9e5a', state: '#8e44ad', error: '#d93025' };
 
+// A live diagram of the hub. Needs the relay backbone module for its data.
 export default function mount(ctx) {
-  const app = ctx.root.parentElement;
-  app.prepend(ctx.root);
   const S = (tag, attrs = {}, parent) => {
     const n = document.createElementNS(NS, tag);
     for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
@@ -20,6 +19,7 @@ export default function mount(ctx) {
   };
 
   const wrap = document.createElement('div');
+  wrap.dataset.module = 'arch';
   wrap.style.cssText = 'font:13px/1.4 -apple-system,system-ui,sans-serif;max-width:1100px;margin:20px auto 0;padding:0 16px;color:#222';
   wrap.innerHTML = `
     <div style="display:flex;align-items:baseline;gap:14px;flex-wrap:wrap">
@@ -35,7 +35,8 @@ export default function mount(ctx) {
   }
   const svg = S('svg', { viewBox: '0 0 1000 500', style: 'width:100%;height:auto;font-family:-apple-system,system-ui,sans-serif' });
   wrap.append(svg);
-  ctx.root.append(wrap);
+  if (ctx.handoff?.el) ctx.handoff.el.replaceWith(wrap);
+  else document.body.prepend(wrap);
 
   const defs = S('defs', {}, svg);
   const marker = S('marker', { id: 'arr', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: 'auto-start-reverse' }, defs);
@@ -75,7 +76,7 @@ export default function mount(ctx) {
   T(stat, 228, 156, 'mist → /api', { 'font-size': 11, fill: '#777' });
   T(stat, 228, 342, 'notify command', { 'font-size': 11, fill: '#777' });
 
-  let arch = { backbone: [], endpoints: [] };
+  let arch = ctx.handoff?.arch ?? { backbone: [], endpoints: [] };
   let epPaths = new Map();
 
   function drawDynamic() {
@@ -140,25 +141,20 @@ export default function mount(ctx) {
   }
   const toMe = () => epPaths.get(ctx.endpoint.id);
 
+  // Code arriving in this tab shows up as a new module version in the relay's snapshots.
+  let mine = null;
   ctx.on((data) => {
-    if (data.arch) { arch = data.arch; drawDynamic(); }
+    if (data.arch) {
+      arch = data.arch;
+      drawDynamic();
+      const now = arch.endpoints.find((e) => e.id === ctx.endpoint.id)?.modules ?? [];
+      if (mine && now.some((m) => !mine.includes(m))) pulse('code', [{ path: P.hands }, { path: P.apiSock }, { path: toMe() }]);
+      mine = now;
+    }
     if (data.pulse?.kind === 'message') {
       pulse('message', [{ path: epPaths.get(data.pulse.from), rev: true }, { path: P.sockBb }, { path: P.bbLog }, { path: P.senses }]);
     }
   });
-
-  const obs = new MutationObserver((records) => {
-    for (const r of records) {
-      for (const n of r.addedNodes) {
-        if (n.dataset?.module && n.dataset.module !== 'arch') {
-          pulse('code', [{ path: P.hands }, { path: P.apiSock }, { path: toMe() }]);
-          ctx.send({ want: 'arch' });
-        }
-      }
-    }
-  });
-  obs.observe(app, { childList: true });
-  ctx.cleanup(() => obs.disconnect());
 
   // With the store module loaded, the agent's replies (written into the store) show as pulses.
   const { store } = globalThis;
@@ -180,4 +176,5 @@ export default function mount(ctx) {
 
   drawDynamic();
   ctx.send({ want: 'arch' });
+  return (why) => (why === 'swap' ? { el: wrap, arch } : wrap.remove());
 }

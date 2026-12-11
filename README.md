@@ -26,9 +26,10 @@ woken by an inbound event and a shell to run `mist`.
   swaps code, captures errors, sends heartbeats and runs the agent's eval. `mist push`
   cannot reach it; changing it means changing this repository and restarting.
 
-The wrapper keeps no application state. Modules decide what they keep and where: in
-memory, in the tab's storage, with the backbone, or nowhere. The agent looks at
-anything in a tab with `mist eval` while the tab is connected.
+The wrapper keeps no application state and owns none of the modules' DOM. Modules decide
+what they keep and where (in memory, in the tab's storage, with the backbone, or
+nowhere), where they draw, and what a swap does to it. The agent looks at anything in a
+tab with `mist eval` while the tab is connected.
 
 Unhandled errors go from the wrapper straight to the host's event log, never through
 agent code, so a broken backbone can't hide its own failure. Nothing is rolled back
@@ -53,39 +54,29 @@ origin so invite links and cookies use it.
 ## Modules
 
 A module is an ES module whose default export mounts it and may return a cleanup.
-Pushing a module with an existing name swaps it: the old version is cleaned up, and the
-new one mounts in a fresh root element in the same spot.
+Pushing a module with an existing name swaps it: the old version's cleanup runs with
+`'swap'`, and whatever it returns reaches the new version as `ctx.handoff`, in memory and
+as is (a DOM node, a socket, an AudioContext). Removing a module runs its cleanup with
+`'remove'`. A fresh mount (first push, reload, new tab) gets `undefined`, and
+`ctx.module.previous` says which version a swap replaces, so the new one can migrate
+what it was handed.
 
 ```js
-// endpoint module
+// endpoint module: keeps its button, in place, across swaps
 export default function mount(ctx) {
-  let count = 0;
-  const b = document.createElement('button');
-  b.textContent = 'click me';
+  const b = ctx.handoff?.b ?? document.body.appendChild(document.createElement('button'));
+  let count = ctx.handoff?.count ?? 0;
+  b.textContent = `clicked ${count}`;
   ctx.listen(b, 'click', () => { b.textContent = `clicked ${++count}`; ctx.send({ count }); });
-  ctx.root.append(b);                          // this module's own element
+  return (why) => (why === 'swap' ? { b, count } : b.remove());
 }
 ```
 
-Endpoint `ctx`: `root`, `handoff`, `send(data)` (to the backbone), `on(fn)` (from the
-backbone), `listen(target, type, fn)`, `cleanup(fn)`, `module` (`name`, `version`,
-`previous`), `endpoint` (`id`, `identity`, `caps`). Everything registered through `ctx` is
-released on swap.
-
-A swap keeps everything outside the module: other modules, globals, storage, the socket.
-What the old version holds itself passes to the new one only if it hands it over: the
-cleanup that `mount` returned may return a value, and the next version gets it as
-`ctx.handoff`, in memory and as is (a DOM node, a socket, an AudioContext).
-`ctx.module.previous` says which version it replaces, so it can migrate what it was
-handed. A fresh mount (first push, reload, new tab) gets `undefined`.
-
-```js
-export default function mount(ctx) {
-  const el = ctx.handoff?.el ?? document.createElement('canvas');
-  ctx.root.append(el);
-  return () => ({ el });                       // the next version keeps drawing on it
-}
-```
+Endpoint `ctx`: `handoff`, `send(data)` (to the backbone), `on(fn)` (from the backbone),
+`listen(target, type, fn)`, `cleanup(fn)`, `module` (`name`, `version`, `previous`),
+`endpoint` (`id`, `identity`, `caps`). Everything registered through `ctx` is released on
+swap; the module's DOM stays until the module removes it. A mount that throws is
+reported to the agent and noted in the corner of the page.
 
 Data that should outlive a reload lives outside modules altogether.
 `examples/endpoint-store.mjs` is one way: a reactive JSON store on `globalThis`, kept in
@@ -102,7 +93,8 @@ export default function mount(ctx) {
 Backbone `ctx`: `onMessage(fn(data, from))`, `onJoin`, `onLeave`,
 `send(endpointId, data)`, `broadcast(data)`, `push(endpointId, name, code)`,
 `code(name, version)`, `endpoints()`, `notify(title, data)` (wakes the agent),
-`dir` (a directory for the hub's own files), `handoff`, `module`, `cleanup`. With no `onMessage` handler
+`dir` (a directory for the hub's own files), `handoff`, `module`, `cleanup`. Their
+cleanup gets `'swap'` or `'remove'` too. With no `onMessage` handler
 installed, endpoint messages go to the agent as they are.
 
 Modules have full rights in their page or worker, deliberately. They can import from

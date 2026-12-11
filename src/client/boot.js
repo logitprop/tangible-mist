@@ -1,12 +1,12 @@
 // The tab wrapper. It is framework code: the agent swaps modules through it and cannot
 // swap it. It connects to the host, loads the modules it is sent, reports every error
-// straight to the host, and runs the agent's eval. It keeps no application state:
-// modules decide what they keep and where.
+// straight to the host, and runs the agent's eval. It owns no application state and no
+// DOM of the modules': they decide what they keep, where they draw, and what a swap does
+// to it.
 import { createErrorReporter, describeError } from '/_/errors.mjs';
 
 const hub = decodeURIComponent(location.pathname.split('/')[2]);
 const endpointKey = `mist:endpoint:${hub}`;
-const app = document.getElementById('app');
 const modules = new Map();
 const urlToModule = new Map();
 const handlers = new Set();
@@ -105,25 +105,12 @@ async function install(name, version, code) {
     reportError(err, { module: name, version, phase: 'import' });
     const prev = modules.get(name);
     send({ t: 'module.status', name, version, ok: false, phase: 'import', running: prev?.version ?? null });
-    if (!prev) {
-      const root = newRoot(name);
-      app.append(root);
-      modules.set(name, { name, version: null, root, cleanups: [], main: null });
-      showFailure(root, `${name}@${version}`, err);
-    }
-    chrome.empty(false);
+    chrome.failure(name, `${name}@${version} did not load: ${describeError(err).message}${prev ? ` (still running @${prev.version})` : ''}`);
     return;
   }
   const prev = modules.get(name);
-  const root = newRoot(name);
-  let handoff;
-  if (prev) {
-    handoff = teardown(prev);
-    prev.root.replaceWith(root);
-  } else {
-    app.append(root);
-  }
-  const inst = { name, version, root, cleanups: [], main: null };
+  const handoff = prev ? teardown(prev, 'swap') : undefined;
+  const inst = { name, version, cleanups: [], main: null };
   modules.set(name, inst);
   chrome.empty(false);
   const mount = typeof mod.default === 'function' ? mod.default : mod.mount;
@@ -131,9 +118,10 @@ async function install(name, version, code) {
     const cleanup = await mount?.(makeCtx(inst, handoff, prev?.version ?? null));
     if (typeof cleanup === 'function') inst.main = cleanup;
     send({ t: 'module.status', name, version, ok: true });
+    chrome.failure(name, null);
   } catch (err) {
     reportError(err, { module: name, version, phase: 'mount' });
-    showFailure(root, `${name}@${version}`, err);
+    chrome.failure(name, `${name}@${version} failed to mount: ${describeError(err).message}`);
     send({ t: 'module.status', name, version, ok: false, phase: 'mount', running: null });
   }
 }
@@ -141,17 +129,18 @@ async function install(name, version, code) {
 function remove(name) {
   const inst = modules.get(name);
   if (!inst) return;
-  teardown(inst);
-  inst.root.remove();
+  teardown(inst, 'remove');
   modules.delete(name);
+  chrome.failure(name, null);
   chrome.empty(modules.size === 0);
 }
 
-// Returns what the module's own cleanup returned: the handoff to its next version.
-function teardown(inst) {
+// why is 'swap' or 'remove'. Returns what the module's own cleanup returned: on a swap,
+// the handoff to its next version.
+function teardown(inst, why) {
   let handoff;
   if (inst.main) {
-    try { handoff = inst.main(); } catch (err) { reportError(err, { module: inst.name, version: inst.version, phase: 'unmount' }); }
+    try { handoff = inst.main(why); } catch (err) { reportError(err, { module: inst.name, version: inst.version, phase: 'unmount' }); }
     inst.main = null;
   }
   for (const fn of inst.cleanups.splice(0).reverse()) {
@@ -160,15 +149,8 @@ function teardown(inst) {
   return handoff;
 }
 
-function newRoot(name) {
-  const root = document.createElement('div');
-  root.dataset.module = name;
-  return root;
-}
-
 function makeCtx(inst, handoff, previous) {
   return {
-    root: inst.root,
     handoff,
     module: { name: inst.name, version: inst.version, previous },
     endpoint: { id: endpoint, identity, caps: caps() },
@@ -192,7 +174,7 @@ function makeCtx(inst, handoff, previous) {
 
 async function runEval({ id, code }) {
   try {
-    const value = await new AsyncFunction('ctx', code)({ modules, endpoint, identity, document, app });
+    const value = await new AsyncFunction('ctx', code)({ modules, endpoint, identity, document });
     send({ t: 'eval.result', id, ok: true, value: toWire(value) });
   } catch (err) {
     const info = describeError(err);
@@ -242,13 +224,6 @@ function defined(o) {
   return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
 }
 
-function showFailure(root, label, err) {
-  const box = document.createElement('div');
-  box.style.cssText = 'font:12px/1.4 ui-monospace,monospace;color:#b3261e;border:1px dashed #b3261e;padding:6px 8px;margin:4px;border-radius:4px;white-space:pre-wrap';
-  box.textContent = `${label} failed: ${describeError(err).message}`;
-  root.replaceChildren(box);
-}
-
 function makeChrome() {
   const host = document.createElement('mist-chrome');
   const shadow = host.attachShadow({ mode: 'open' });
@@ -257,13 +232,30 @@ function makeChrome() {
     .dot.connected{background:#34a853}.dot.connecting{background:#f9ab00}.dot.disconnected{background:#999}
     .empty{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none;
       font:13px -apple-system,system-ui,sans-serif;color:#999}
-  </style><div class="empty">empty endpoint · waiting for code</div><div class="dot" title="connecting"></div>`;
+    .failures{position:fixed;right:8px;bottom:24px;max-width:28rem;z-index:2147483647;display:flex;flex-direction:column;gap:4px}
+    .failures div{font:12px/1.4 ui-monospace,monospace;color:#b3261e;background:#fff;border:1px dashed #b3261e;
+      padding:5px 8px;border-radius:4px;white-space:pre-wrap;cursor:pointer}
+  </style><div class="empty">empty endpoint · waiting for code</div><div class="failures"></div>
+  <div class="dot" title="connecting"></div>`;
   document.documentElement.append(host);
   const dot = shadow.querySelector('.dot');
   const empty = shadow.querySelector('.empty');
+  const failures = shadow.querySelector('.failures');
+  const shown = new Map();
   return {
     status(s, detail = '') { dot.className = `dot ${s}`; dot.title = detail ? `${s} · ${detail}` : s; },
     empty(on) { empty.style.display = on ? 'flex' : 'none'; },
+    failure(name, text) {
+      shown.get(name)?.remove();
+      shown.delete(name);
+      if (!text) return;
+      const line = document.createElement('div');
+      line.textContent = text;
+      line.title = 'reported to the agent · click to hide';
+      line.onclick = () => line.remove();
+      failures.append(line);
+      shown.set(name, line);
+    },
   };
 }
 

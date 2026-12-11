@@ -1,3 +1,5 @@
+// Forwards what tabs say to the agent, and shares the hub's layout (which tabs, which
+// module versions) with every tab: on joins and leaves, on change, and on request.
 export default function mount(ctx) {
   const me = `${ctx.module.name}@${ctx.module.version}`;
   const snapshot = () => ({
@@ -13,18 +15,18 @@ export default function mount(ctx) {
     const key = JSON.stringify(s);
     if (!force && key === last) return;
     last = key;
-    ctx.broadcast({ arch: s }, 'arch');
+    ctx.broadcast({ arch: s });
   };
   ctx.onJoin(() => share(true));
   ctx.onLeave(() => share(true));
-  const t = setInterval(() => share(false), 1500);
+  const t = setInterval(() => share(false), 500);
   ctx.cleanup(() => clearInterval(t));
   ctx.onMessage((data, from) => {
-    if (from.module === 'arch') {
-      if (data?.want === 'arch') ctx.send(from.endpoint, { arch: snapshot() }, 'arch');
+    if (data?.want === 'arch') {
+      ctx.send(from.endpoint, { arch: snapshot() }, from.module);
       return;
     }
-    ctx.broadcast({ pulse: { kind: 'message', from: from.endpoint } }, 'arch');
+    ctx.broadcast({ pulse: { kind: 'message', from: from.endpoint } });
     ctx.notify(`${from.identity?.name ?? from.endpoint} via ${from.module}`, data);
   });
   share(true);

@@ -1,10 +1,10 @@
+// What a swap does inside a tab, as a diagram replayed step by step. Needs the relay
+// backbone module for the list of this tab's modules.
 const NS = 'http://www.w3.org/2000/svg';
 const BLUE = '#2a6fdb';
 const RED = '#d93025';
 
 export default function mount(ctx) {
-  const app = ctx.root.parentElement;
-  app.querySelector('[data-module="arch"]')?.after(ctx.root);
   const S = (tag, attrs = {}, parent) => {
     const n = document.createElementNS(NS, tag);
     for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
@@ -15,6 +15,7 @@ export default function mount(ctx) {
   const lines = (parent, x, y, arr, attrs = {}) => arr.forEach((s, i) => T(parent, x, y + i * 17, s, attrs));
 
   const wrap = document.createElement('div');
+  wrap.dataset.module = 'anatomy';
   wrap.style.cssText = 'font:13px/1.4 -apple-system,system-ui,sans-serif;max-width:1100px;margin:28px auto 0;padding:0 16px;color:#222';
   wrap.innerHTML = `<div style="display:flex;align-items:baseline;gap:14px;flex-wrap:wrap">
     <h2 style="margin:0;font-size:19px;font-weight:600">Inside a tab: modules and swaps</h2>
@@ -23,46 +24,61 @@ export default function mount(ctx) {
   wrap.append(svg);
   const note = document.createElement('p');
   note.style.cssText = 'margin:4px 0 0;opacity:.7';
-  note.textContent = 'Backbone modules follow the same contract and the same swap, minus the DOM: they run in a worker thread on the VM, and their ctx has onMessage, onJoin, send, push and notify instead of root.';
+  note.textContent = 'Backbone modules follow the same contract and the same swap: they run in a worker thread on the VM, have no DOM, and their ctx has onMessage, onJoin, send, push and notify.';
   wrap.append(note);
-  ctx.root.append(wrap);
+  if (ctx.handoff?.el) ctx.handoff.el.replaceWith(wrap);
+  else if (document.querySelector('[data-module="arch"]')) document.querySelector('[data-module="arch"]').after(wrap);
+  else document.body.append(wrap);
+
+  const base = new Map();
+  const reg = (el) => { base.set(el, { stroke: el.getAttribute('stroke'), sw: el.getAttribute('stroke-width') ?? '1', dash: el.getAttribute('stroke-dasharray') }); return el; };
 
   // the tab
   S('rect', { x: 20, y: 20, width: 380, height: 390, rx: 10, fill: '#fff', stroke: '#888' }, svg);
   S('rect', { x: 20, y: 20, width: 380, height: 62, rx: 10, fill: '#eee', stroke: '#888' }, svg);
-  T(svg, 34, 42, 'tab wrapper · fixed (boot.js)', { 'font-weight': 600, fill: '#555' });
+  T(svg, 34, 42, 'tab wrapper · fixed (boot.js) · owns no DOM of theirs', { 'font-weight': 600, fill: '#555' });
   const chips = {};
   let cx = 34;
   for (const c of ['socket', 'loader', 'errors', 'heartbeat', 'eval']) {
     const w = 14 + c.length * 7;
-    chips[c] = S('rect', { x: cx, y: 52, width: w, height: 22, rx: 11, fill: '#f6f6f6', stroke: '#aaa' }, svg);
+    chips[c] = reg(S('rect', { x: cx, y: 52, width: w, height: 22, rx: 11, fill: '#f6f6f6', stroke: '#aaa' }, svg));
     T(svg, cx + 7, 67, c, { fill: '#555' });
     cx += w + 6;
   }
-  const names = [...app.querySelectorAll(':scope > [data-module]')].map((e) => e.dataset.module).slice(0, 3);
-  const demo = names.includes('hello') ? 'hello' : names.at(-1);
-  const slots = {};
-  names.forEach((name, i) => {
-    const y = 96 + i * 72;
-    slots[name] = S('rect', { x: 36, y, width: 348, height: 62, rx: 8, fill: '#e8f0fe', stroke: BLUE }, svg);
-    T(svg, 50, y + 24, name, { 'font-weight': 600, 'font-size': 13, fill: '#1a4fa0' });
-    T(svg, 50, y + 44, 'its root element · mount(ctx) · its cleanups', { fill: '#1a4fa0' });
-  });
-  const globals = S('rect', { x: 36, y: 318, width: 168, height: 36, rx: 6, fill: '#f6f6f6', stroke: '#aaa' }, svg);
+  const slotG = S('g', {}, svg);
+  let slots = {};
+  let demo = null;
+  function drawSlots(mods) {
+    for (const el of Object.values(slots)) base.delete(el);
+    slotG.replaceChildren();
+    slots = {};
+    const shown = mods.slice(0, 4);
+    demo = shown.find((m) => m.startsWith('hello@')) ?? shown.at(-1) ?? null;
+    shown.forEach((m, i) => {
+      const y = 96 + i * 54;
+      slots[m] = reg(S('rect', { x: 36, y, width: 348, height: 46, rx: 8, fill: '#e8f0fe', stroke: BLUE }, slotG));
+      T(slotG, 50, y + 20, m, { 'font-weight': 600, 'font-size': 13, fill: '#1a4fa0' });
+      T(slotG, 50, y + 37, 'mount(ctx) · its cleanup(why) · whatever DOM it made', { fill: '#1a4fa0' });
+    });
+    if (!shown.length) T(slotG, 50, 120, 'waiting for the relay to list this tab\'s modules', { fill: '#999' });
+    show(cur);
+  }
+  const globals = reg(S('rect', { x: 36, y: 318, width: 168, height: 36, rx: 6, fill: '#f6f6f6', stroke: '#aaa' }, svg));
   T(svg, 46, 341, 'globals (window.*)', { fill: '#555' });
-  const storage = S('rect', { x: 216, y: 318, width: 168, height: 36, rx: 6, fill: '#f6f6f6', stroke: '#aaa' }, svg);
+  reg(S('rect', { x: 216, y: 318, width: 168, height: 36, rx: 6, fill: '#f6f6f6', stroke: '#aaa' }, svg));
   T(svg, 226, 341, 'session/localStorage', { fill: '#555' });
-  const moduleMap = S('rect', { x: 36, y: 364, width: 348, height: 34, rx: 6, fill: '#f6f6f6', stroke: '#aaa' }, svg);
+  const moduleMap = reg(S('rect', { x: 36, y: 364, width: 348, height: 34, rx: 6, fill: '#f6f6f6', stroke: '#aaa' }, svg));
   T(svg, 46, 386, 'module map: every version ever imported', { fill: '#555' });
 
   // the steps of one swap
+  const demoSlot = () => [slots[demo]];
   const steps = [
-    ['The agent pushes a new version', `the host stores ${demo}'s code as the next version and sends it down the socket`, [chips.socket]],
-    ['The loader imports it', 'from a blob: URL. If that fails, the old version keeps running, and the error is reported', [chips.loader, moduleMap]],
-    ['The old version is cleaned up', 'its cleanup runs, and what that returns is kept for the successor; everything it got through ctx is dropped', [slots[demo]], RED],
-    ['Its root element is replaced', 'by a fresh, empty one in the same spot: the old DOM goes', [slots[demo]], RED, '5 4'],
-    ['The new mount(ctx) runs', 'with ctx.handoff, building into that root. If it throws: an error box in that spot, the error reported, no rollback', [slots[demo]], BLUE],
-    ['The tab reports back', `"running ${demo}@next" (or the failure) to the host, where the agent can read it`, [chips.socket]],
+    ['The agent pushes a new version', 'the host stores the module\'s code as its next version and sends it down the socket', () => [chips.socket]],
+    ['The loader imports it', 'from a blob: URL. If that fails, the old version keeps running, and the error is reported', () => [chips.loader, moduleMap]],
+    ['The old version is told: swap', "its cleanup('swap') returns whatever it wants to pass on; what it got through ctx is dropped", demoSlot, RED],
+    ['Its DOM stays where it is', "unless that cleanup removed it: keeping, removing or handing it over is the module's call", demoSlot, RED, '5 4'],
+    ['The new mount(ctx) runs', 'with ctx.handoff. If it throws: the error is reported, a notice appears in the corner, no rollback', demoSlot, BLUE],
+    ['The tab reports back', '"running" (or the failure) to the host, where the agent can read it', () => [chips.socket]],
   ];
   const stepEls = steps.map(([title, detail], i) => {
     const y = 44 + i * 58;
@@ -80,34 +96,33 @@ export default function mount(ctx) {
     return { c, n, t };
   });
 
-  // what survives
-  const panel = (x, w, title, items, fill, stroke, dash) => {
-    S('rect', { x, y: 430, width: w, height: 160, rx: 10, fill, stroke, ...(dash ? { 'stroke-dasharray': '6 4' } : {}) }, svg);
+  // what a swap does
+  const panel = (x, w, title, items, fill, stroke) => {
+    S('rect', { x, y: 430, width: w, height: 160, rx: 10, fill, stroke }, svg);
     T(svg, x + 14, 454, title, { 'font-weight': 600, 'font-size': 13 });
     lines(svg, x + 14, 476, items, { fill: '#333' });
   };
-  panel(20, 300, 'Lost in a swap, unless handed off', [
-    "the old version's module-scope variables",
-    'its DOM (the root is replaced)',
-    'listeners, handlers and watchers it',
-    'registered through ctx (always)',
+  panel(20, 300, 'Dropped in a swap', [
+    'listeners, handlers and timers it',
+    'registered through ctx',
+    'module-scope variables, unless',
+    'handed off',
   ], '#fdecea', RED);
   panel(340, 300, 'Kept', [
+    'its DOM, until it removes it',
     'every other module, untouched',
-    'globals (window.*), storage, IndexedDB',
-    "the socket and the tab's identity",
-    'never freed: the old code in the module map',
+    'globals, storage, the socket',
+    'never freed: the old code in the',
+    'module map',
   ], '#e6f4ea', '#1e9e5a');
   panel(660, 320, 'Handed off', [
-    "Whatever the old version's cleanup returns,",
-    'its successor gets as ctx.handoff: in',
-    'memory, as is (DOM nodes, sockets, an',
-    'AudioContext). ctx.module.previous says',
-    'which version it replaces.',
+    "cleanup(why) is told 'swap' or 'remove'.",
+    'On a swap, what it returns reaches the',
+    'new version as ctx.handoff, as is: DOM',
+    'nodes, sockets, an AudioContext.',
+    'ctx.module.previous: the version replaced.',
   ], '#fff8e6', '#c99a2e');
 
-  const all = [...Object.values(chips), ...Object.values(slots), globals, storage, moduleMap];
-  const base = new Map(all.map((el) => [el, { stroke: el.getAttribute('stroke'), sw: el.getAttribute('stroke-width') ?? '1', dash: el.getAttribute('stroke-dasharray') }]));
   let held = null;
   let cur = 0;
   function show(i) {
@@ -123,14 +138,20 @@ export default function mount(ctx) {
       s.t.setAttribute('fill', j === i ? BLUE : '#222');
     });
     const [, , targets, color = BLUE, dash] = steps[i];
-    for (const el of targets) {
+    for (const el of targets()) {
       if (!el) continue;
       el.setAttribute('stroke', color);
       el.setAttribute('stroke-width', '3');
       if (dash) el.setAttribute('stroke-dasharray', dash);
     }
   }
-  show(0);
+
+  ctx.on((data) => {
+    if (data.arch) drawSlots(data.arch.endpoints.find((e) => e.id === ctx.endpoint.id)?.modules ?? []);
+  });
+  drawSlots(ctx.handoff?.mods ?? []);
+  ctx.send({ want: 'arch' });
   const timer = setInterval(() => { if (held === null) show((cur + 1) % steps.length); }, 2200);
   ctx.cleanup(() => clearInterval(timer));
+  return (why) => (why === 'swap' ? { el: wrap, mods: Object.keys(slots) } : wrap.remove());
 }
