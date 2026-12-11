@@ -55,7 +55,10 @@ parentPort.on('message', (msg) => {
       if (handlers.message.size === 0) post({ t: 'forward', from: msg.from, data: msg.data });
       else call('message', msg.data, msg.from);
       break;
-    case 'join': call('join', msg.endpoint); break;
+    case 'join':
+      if (handlers.join.size === 0) { if (msg.endpoint.isNew) post({ t: 'forward-join', endpoint: msg.endpoint }); }
+      else call('join', msg.endpoint);
+      break;
     case 'leave': call('leave', msg.endpoint); break;
     case 'eval': runEval(msg); break;
   }

@@ -198,6 +198,7 @@ export class Wisp {
       case 'error': this.log('error', m); break;
       case 'module.status': this.backbone.status[m.name] = statusOf(m); this.save('backbone'); break;
       case 'forward': this.log('message', { endpoint: m.from.endpoint, identity: m.from.identity, module: m.from.module, data: m.data }); break;
+      case 'forward-join': this.log('endpoint.new', { endpoint: m.endpoint.id, identity: m.endpoint.identity, caps: m.endpoint.caps }); break;
       case 'notify': this.log('notify', { title: m.title, data: m.data, module: m.module }); break;
       case 'send': {
         const ep = this.endpoints.get(m.endpoint);
@@ -291,9 +292,13 @@ export class Wisp {
       identity: ep.identity,
       modules: ep.modules.map((m) => ({ ...m, code: this.readCode('endpoint', m.name, m.version) })),
     });
-    this.log(isNew ? 'endpoint.new' : 'endpoint.connected', { endpoint: ep.id, identity: ep.identity, caps: ep.caps }, { wake: isNew });
+    // A join is the backbone's to report, like a message: the host's own record never wakes
+    // anyone. Only a join nobody can handle, because the backbone is down, comes straight.
+    this.log('endpoint.connected', { endpoint: ep.id, identity: ep.identity, caps: ep.caps, ...(isNew ? { new: true } : {}) }, { wake: false });
     this.toBackbone({ t: 'endpoints', endpoints: this.endpointList() });
-    this.toBackbone({ t: 'join', endpoint: { ...summary(ep), isNew } });
+    if (!this.toBackbone({ t: 'join', endpoint: { ...summary(ep), isNew } }) && isNew) {
+      this.log('endpoint.new', { endpoint: ep.id, identity: ep.identity, caps: ep.caps, detail: 'backbone not running' });
+    }
     return ep;
   }
 

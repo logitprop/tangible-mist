@@ -110,10 +110,12 @@ any URL (for example `https://esm.sh/d3`).
 
 ## Events
 
-Every wisp keeps an event log (`mist events <wisp>`). Events that wake the agent:
-`endpoint.new`, `error`, `message`, `notify`, `backbone.unresponsive`,
-`endpoint.unresponsive`, `backbone.exited`. Connects, disconnects and code pushes are
-logged without waking.
+Every wisp keeps an event log (`mist events <wisp>`). What goes right reaches the agent
+through the backbone: `notify` from backbone code, and, when no backbone code handles them,
+endpoint messages (`message`) and new tabs (`endpoint.new`). What goes wrong comes straight
+from the host: `error`, `endpoint.unresponsive`, `backbone.unresponsive`,
+`backbone.exited`, and messages or joins while the backbone is down. Connects (marked
+`new` for a new tab), disconnects and code pushes are logged without waking.
 
 Waking events are batched: delivery waits for 1.5 s of quiet, or at most 8 s. Then the
 wisp's notify command runs once per batch with `/bin/sh -c`, with the undelivered events

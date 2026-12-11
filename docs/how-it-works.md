@@ -107,7 +107,9 @@ flowchart LR
   hang["tab or backbone frozen"] -. "heartbeats stop" .-> host["host notices"] --> log
 ```
 
-Errors skip the backbone on purpose: the code that broke might be the backbone itself.
+Only what went wrong skips the backbone, on purpose: the code that broke might be the
+backbone itself. Everything else (messages, new tabs) goes through it, so its code decides
+what is worth waking the agent for.
 
 ## Inviting someone
 
@@ -124,7 +126,7 @@ sequenceDiagram
   P->>Host: clicks Join
   Host-->>P: their own cookie for this wisp
   P->>Host: tab connects, empty
-  Host->>Agent: wake: "Bo joined"
+  Host->>Agent: "Bo joined", via the backbone, unless its code already set the tab up
 ```
 
 ## Where data lives

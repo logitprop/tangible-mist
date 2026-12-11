@@ -108,7 +108,8 @@ Backbone ctx:
   endpoints()                every endpoint the wisp knows
   notify(title, data)        wake the agent
   cleanup(fn)
-  With no onMessage handler installed, endpoint messages reach you as `message` events.
+  With no onMessage handler installed, endpoint messages reach you as `message` events;
+  with no onJoin handler, new tabs reach you as `endpoint.new`.
 
 Constraints of the browser:
 - Modules load from blob: URLs, so relative imports do not work. Import libraries by
@@ -133,10 +134,12 @@ tab connected and responsive.
 
 EVENTS
 
-Waking: endpoint.new, error, message, notify, endpoint.unresponsive,
-backbone.unresponsive, backbone.exited.
-Logged without waking: endpoint.connected / disconnected, code.pushed / removed,
-*.responsive, backbone.restarted, send.dropped.
+What goes right reaches you through the backbone: notify (from backbone code), and, when no
+backbone code handles them, message (a tab's message) and endpoint.new (a new tab).
+What goes wrong comes straight from the host: error, endpoint.unresponsive,
+backbone.unresponsive, backbone.exited, and messages or new tabs while the backbone is down.
+Logged without waking: endpoint.connected (with new: true for a new tab) / disconnected,
+code.pushed / removed, *.responsive, backbone.restarted, send.dropped.
 
 Waking events are batched: delivered after 1.5 s of quiet, at most 8 s after the first.
 The notify command runs once per batch with the events as a JSON array on stdin and

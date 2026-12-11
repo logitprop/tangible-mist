@@ -211,6 +211,9 @@ test('the loop: join, push, swap, message, errors, reload, hangs', async (t) => 
     await push('backbone', 'greeter', `export default (ctx) => { ctx.onJoin((e) => { if (e.isNew) ctx.push(e.id, 'hello', "export default (c) => { const p = document.createElement('p'); p.textContent = 'hi ' + c.endpoint.identity.name; document.body.append(p); }"); }); }`);
     const { page: p2 } = await join_('Second');
     await p2.getByText('hi Second').waitFor();
+    const second = await event((e) => e.type === 'endpoint.connected' && e.new && e.identity?.name === 'Second', 'second connected');
+    assert.ok(!(await events()).some((e) => e.type === 'endpoint.new' && e.endpoint === second.endpoint),
+      'a join the backbone handles does not reach the agent');
     await p2.close();
   });
 
@@ -224,7 +227,7 @@ test('the loop: join, push, swap, message, errors, reload, hangs', async (t) => 
 
   await t.test('a hidden tab is not reported for slow heartbeats', async () => {
     const { page: hidden } = await join_('Hidden');
-    const id = (await event((e) => e.type === 'endpoint.new' && e.identity?.name === 'Hidden', 'hidden joined')).endpoint;
+    const id = (await event((e) => e.type === 'endpoint.connected' && e.new && e.identity?.name === 'Hidden', 'hidden joined')).endpoint;
     await hidden.evaluate(() => {
       Object.defineProperty(document, 'hidden', { value: true, configurable: true });
       document.dispatchEvent(new Event('visibilitychange'));
