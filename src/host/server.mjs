@@ -209,7 +209,7 @@ export function startServer() {
     wss.handleUpgrade(req, socket, head, (ws) => wisp.attach(ws, session));
   });
 
-  apiServer?.listen(config.apiPort, '127.0.0.1');
+  apiServer?.listen(config.apiPort, config.apiBind);
   // A deploy that can't restart a service it doesn't own touches this file instead: the
   // host exits cleanly, and its service manager starts the new code.
   const stamp = process.env.MIST_RESTART_STAMP;
@@ -219,7 +219,7 @@ export function startServer() {
     setInterval(() => { if (mtime() !== started) { console.log('deploy stamp changed; exiting for a restart'); shutdown(); } }, 5000).unref();
   }
   server.listen(config.port, config.bind, () => {
-    console.log(`tangible-mist host on http://${config.bind}:${config.port} (public ${config.publicUrl}${config.strict ? ', public profile' : ''}${config.apiPort ? `, API on 127.0.0.1:${config.apiPort}` : ''}), ${wisps.size} wisp(s)`);
+    console.log(`tangible-mist host on http://${config.bind}:${config.port} (public ${config.publicUrl}${config.strict ? ', public profile' : ''}${config.apiPort ? `, API on ${config.apiBind}:${config.apiPort}` : ''}), ${wisps.size} wisp(s)`);
   });
 
   const shutdown = () => {

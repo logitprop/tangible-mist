@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // The agent's hands: a thin client for the host's /api.
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { config, agentToken } from '../src/host/config.mjs';
 import { formatEvent } from '../src/host/format.mjs';
 
@@ -26,6 +27,8 @@ const USAGE = `mist — tangible mist: drive a live UI from an agent
   mist eval <wisp> <target> [code]            run code there once (ctx in scope), print the result
   mist restart <wisp> <target>                restart the backbone, or reload an endpoint
   mist events <wisp> [--since <id>] [--wait <s>] [--json]
+  mist pull <wisp> [--cursor <file>]         for a harness that polls: prints the waking events
+                                             since the last pull and exits 0, or exits 1 if none
 
   <target> is "backbone", an endpoint id, or "all" (every endpoint the wisp knows).
   Environment: MIST_URL (default ${config.apiUrl}), MIST_STATE (default ${config.stateDir})`;
@@ -99,6 +102,25 @@ async function main() {
       const evs = await call('GET', `/api/wisps/${enc(need(0, 'wisp'))}/events?${q}`);
       if (flags.json) return print(evs);
       for (const e of evs) console.log(formatEvent(e, { stackLines: 8 }));
+      return;
+    }
+    case 'pull': {
+      // The wake for a host that can't call out: whoever polls this is woken by its output.
+      const w = need(0, 'wisp');
+      const file = flags.cursor ?? join(config.stateDir, `pull-${w}.cursor`);
+      let since = null;
+      try { since = Number(readFileSync(file, 'utf8')); } catch {}
+      if (since === null || !Number.isFinite(since)) {
+        writeFileSync(file, String((await call('GET', `/api/wisps/${enc(w)}`)).lastEvent));
+        process.exit(1);
+      }
+      const evs = await call('GET', `/api/wisps/${enc(w)}/events?since=${since}`);
+      if (evs.length) writeFileSync(file, String(evs.at(-1).id));
+      const waking = evs.filter((e) => e.wake);
+      if (!waking.length) process.exit(1);
+      console.log(`Wisp ${w}, events #${evs[0].id}-#${evs.at(-1).id}.`);
+      for (const e of evs) console.log(formatEvent(e, { maxData: Infinity }));
+      console.log(`\nAs JSON: mist events ${w} --since ${since} --json`);
       return;
     }
     case undefined:

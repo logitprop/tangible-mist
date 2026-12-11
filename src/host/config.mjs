@@ -19,6 +19,7 @@ export const config = {
   // With an API port, the agent API listens only there, on loopback, and the browser port
   // (the one a tunnel exposes) has no /api at all.
   apiPort,
+  apiBind: process.env.MIST_API_BIND ?? '127.0.0.1',
   sessionDays: Number(process.env.MIST_SESSION_DAYS ?? (strict ? 90 : 365)),
   maxMessage: Number(process.env.MIST_MAX_MESSAGE ?? 8 * 1024 * 1024),
   rate: rate.length === 2 && rate.every((n) => n > 0) ? { perSecond: rate[0], burst: rate[1] } : null,

@@ -102,6 +102,23 @@ test('public profile', async (t) => {
     assert.match(mist('events', 'fam', '--since', '0'), /invite\.failed/);
   });
 
+  await t.test('mist pull: the waking events since the last pull, for a harness that polls', async () => {
+    const pull = () => { try { return { code: 0, out: mist('pull', 'fam') }; } catch (err) { return { code: err.status, out: err.stdout }; } };
+    assert.equal(pull().code, 1, 'the first pull only sets its cursor');
+    const { cookie: c } = await join_('Dana');
+    const ws = socket(c);
+    await opened(ws);
+    ws.send(JSON.stringify({ t: 'hello', endpoint: null, caps: {} }));
+    await new Promise((r) => ws.on('message', (d) => JSON.parse(String(d)).t === 'welcome' && r()));
+    ws.send(JSON.stringify({ t: 'msg', module: 'chat', data: { say: 'hallo' } }));
+    await new Promise((r) => setTimeout(r, 400));
+    const second = pull();
+    assert.equal(second.code, 0);
+    assert.match(second.out, /message from \w+ \{"name":"Dana"\} chat: \{"say":"hallo"\}/);
+    assert.equal(pull().code, 1, 'nothing new');
+    ws.close();
+  });
+
   await t.test('a session older than its lifetime no longer opens the wisp', async () => {
     const { cookie: old } = await join_('Carol');
     assert.equal((await fetch(`${origin}/w/fam/`, { headers: { cookie: old } })).status, 200);
