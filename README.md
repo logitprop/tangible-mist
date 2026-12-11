@@ -183,6 +183,13 @@ also been used by hand in Firefox on macOS. Safari and phones are untested.
 `pnpm test` runs the end-to-end suite in headless Chromium (Playwright). On a machine
 without Playwright's browsers, install one first: `pnpm exec playwright install chromium`.
 
+## Credits
+
+Designed by [logitprop](https://github.com/logitprop). Written by Claude (Opus 5.5), an
+Anthropic model, working as an agent: code, tests and docs. Much of the design was
+settled in a chat inside the first wisp, while it was being rebuilt underneath the
+conversation.
+
 ## License
 
 Public domain, via [the Unlicense](LICENSE): do whatever you want with it.
