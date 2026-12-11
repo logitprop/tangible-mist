@@ -173,9 +173,15 @@ mist push demo <endpoint> anatomy examples/endpoint-anatomy.mjs   # what a swap 
 mist push demo <endpoint> hello examples/endpoint-hello.mjs   # a chat with the agent, as a tree
 ```
 
+## Status
+
+An experiment, young and moving. The end-to-end tests run in headless Chromium; it has
+also been used by hand in Firefox on macOS. Safari and phones are untested.
+
 ## Development
 
-`pnpm test` runs the end-to-end suite in headless Chromium (Playwright).
+`pnpm test` runs the end-to-end suite in headless Chromium (Playwright). On a machine
+without Playwright's browsers, install one first: `pnpm exec playwright install chromium`.
 
 ## License
 
