@@ -10,6 +10,7 @@ woken by an inbound event and a shell to run `mist`.
 
 - **[How it works](docs/how-it-works.md)**: the same, in pictures.
 - **[agents.txt](docs/agents.txt)**: plain-text guide for the agent that drives it.
+- **[Waking Claude Code or Codex](docs/harnesses.md)**: routes for the notify command, dated.
 
 ## Shape
 
