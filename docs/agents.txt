@@ -139,7 +139,8 @@ backbone code handles them, message (a tab's message) and endpoint.new (a new ta
 What goes wrong comes straight from the host: error, endpoint.unresponsive,
 backbone.unresponsive, backbone.exited, and messages or new tabs while the backbone is down.
 Logged without waking: endpoint.connected (with new: true for a new tab) / disconnected,
-code.pushed / removed, *.responsive, backbone.restarted, send.dropped.
+code.pushed / removed, *.responsive, endpoint.asleep / awake, backbone.restarted,
+send.dropped.
 
 Waking events are batched: delivered after 1.5 s of quiet, at most 8 s after the first.
 The notify command runs once per batch with the events as a JSON array on stdin and
@@ -162,8 +163,12 @@ ERRORS AND HANGS
   throws is not rolled back; mist ls shows it FAILED. Fix forward, migrate, or push an
   older version: mist code <wisp> <target> <m> --version <n> | mist push <wisp> <target> <m>
 - A tab or backbone stuck in a loop cannot report itself; the host notices the missing
-  heartbeats (endpoint.unresponsive after 8 s, or 3 min while the tab is hidden, since
-  browsers slow hidden tabs' timers; backbone.unresponsive after 5 s). The
+  heartbeats. For a tab: after 8 s of silence (3 min while hidden, since browsers slow
+  hidden tabs' timers; never while the browser has frozen it) the host pings it. A page
+  stuck in a loop still answers pings (the browser does that outside the page's code):
+  endpoint.unresponsive, which wakes you. No answer means suspended, asleep or offline:
+  endpoint.asleep, logged without waking, then endpoint.awake when it speaks again.
+  backbone.unresponsive comes after 5 s. The
   backbone can be restarted (mist restart <wisp> backbone); a stuck tab only by its person.
 
 

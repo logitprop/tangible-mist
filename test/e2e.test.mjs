@@ -239,6 +239,26 @@ test('the loop: join, push, swap, message, errors, reload, hangs', async (t) => 
     await hidden.close({ runBeforeUnload: false });
   });
 
+  await t.test('a quiet tab that answers no ping is asleep, not stuck; a frozen tab is left alone', async () => {
+    // Stands in for a suspended phone: connects, then neither heartbeats nor answers pings.
+    const [c] = await page.context().cookies();
+    const sleeper = new WebSocket(`ws://127.0.0.1:${port}/w/demo/ws`, { headers: { cookie: `mist=${c.value}`, origin }, autoPong: false });
+    let sleeperId = null;
+    sleeper.on('message', (d) => { const m = JSON.parse(String(d)); if (m.t === 'welcome') sleeperId = m.endpoint; });
+    sleeper.on('open', () => sleeper.send(JSON.stringify({ t: 'hello', endpoint: null, caps: {} })));
+    const { page: frozen } = await join_('Frozen');
+    const frozenId = (await event((e) => e.type === 'endpoint.connected' && e.new && e.identity?.name === 'Frozen', 'frozen joined')).endpoint;
+    const cdp = await frozen.context().newCDPSession(frozen);
+    await cdp.send('Page.setWebLifecycleState', { state: 'frozen' });
+    const asleep = await event((e) => e.type === 'endpoint.asleep' && e.endpoint === sleeperId, 'asleep', 20000);
+    assert.equal(asleep.wake, false);
+    const all = await events();
+    assert.ok(!all.some((e) => e.type === 'endpoint.unresponsive' && [sleeperId, frozenId].includes(e.endpoint)));
+    sleeper.close();
+    await cdp.send('Page.setWebLifecycleState', { state: 'active' });
+    await frozen.close();
+  });
+
   await t.test('a socket from another origin is refused even with the cookie', async () => {
     const [c] = await page.context().cookies();
     const code = await new Promise((resolve) => {

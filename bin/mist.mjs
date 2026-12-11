@@ -139,7 +139,8 @@ function printOverview(h) {
   console.log(`wisp ${h.id} · events up to #${h.lastEvent}, delivered to agent up to #${h.delivered} · notify: ${h.notify ?? 'off'}`);
   console.log(`backbone  ${h.backbone.running ? (h.backbone.responsive ? 'running' : 'UNRESPONSIVE') : 'NOT RUNNING'} · ${mods(h.backbone.modules)}`);
   for (const e of h.endpoints) {
-    const state = e.connected ? (e.responsive ? 'connected' : 'UNRESPONSIVE') : `offline since ${e.lastSeen ?? '?'}`;
+    const rest = [e.hidden && 'hidden', e.frozen && 'frozen', e.asleep && 'asleep'].filter(Boolean).join(', ');
+    const state = e.connected ? (e.responsive ? `connected${rest ? ` (${rest})` : ''}` : 'UNRESPONSIVE') : `offline since ${e.lastSeen ?? '?'}`;
     const who = e.identity ? ` ${JSON.stringify(e.identity)}` : '';
     const vp = e.caps?.viewport ? ` ${e.caps.viewport.w}x${e.caps.viewport.h}${e.caps.touch ? ' touch' : ''}` : '';
     console.log(`${e.id}${who} ${state}${vp} · ${mods(e.modules)}`);

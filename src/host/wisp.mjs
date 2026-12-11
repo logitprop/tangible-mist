@@ -10,6 +10,7 @@ import { describeError } from '../shared/errors.mjs';
 const BACKBONE_SILENT_MS = 5000;
 const ENDPOINT_SILENT_MS = 8000;
 const HIDDEN_SILENT_MS = 180000;
+const PING_WAIT_MS = 3000;
 const NOTIFY_QUIET_MS = 1500;
 const NOTIFY_MAX_WAIT_MS = 8000;
 const EVAL_TIMEOUT_MS = 10000;
@@ -224,14 +225,39 @@ export class Wisp {
       this.log('backbone.unresponsive', { detail: `no heartbeat for ${Math.round((now - this.backboneBeat) / 1000)}s` });
     }
     for (const ep of this.endpoints.values()) {
-      if (ep.socket && !ep.silent && now - ep.lastBeat > (ep.hidden ? HIDDEN_SILENT_MS : ENDPOINT_SILENT_MS)) {
-        ep.silent = true;
-        this.log('endpoint.unresponsive', { endpoint: ep.id, identity: ep.identity, detail: `connected but no heartbeat for ${Math.round((now - ep.lastBeat) / 1000)}s` });
-      }
+      if (!ep.socket || ep.silent || ep.asleep || ep.frozen || ep.probing) continue;
+      if (now - ep.lastBeat <= (ep.hidden ? HIDDEN_SILENT_MS : ENDPOINT_SILENT_MS)) continue;
+      this.probe(ep, now);
     }
   }
 
   // ---- endpoints
+
+  // A quiet tab is either stuck or at rest. Browsers answer WebSocket pings in their
+  // network layer, so a page whose code is stuck in a loop still answers one (measured in
+  // Chromium, Firefox and WebKit); a suspended or sleeping page does not. Only the stuck
+  // one went wrong.
+  probe(ep, now) {
+    const sock = ep.socket;
+    const quiet = Math.round((now - ep.lastBeat) / 1000);
+    ep.probing = true;
+    const onPong = () => {
+      clearTimeout(timer);
+      ep.probing = false;
+      if (ep.socket !== sock) return;
+      ep.silent = true;
+      this.log('endpoint.unresponsive', { endpoint: ep.id, identity: ep.identity, detail: `the page answers pings, but its code has sent no heartbeat for ${quiet}s: stuck in a loop?` });
+    };
+    const timer = setTimeout(() => {
+      sock.off('pong', onPong);
+      ep.probing = false;
+      if (ep.socket !== sock) return;
+      ep.asleep = true;
+      this.log('endpoint.asleep', { endpoint: ep.id, identity: ep.identity, detail: `no heartbeat for ${quiet}s and no answer to a ping: suspended, asleep or offline` }, { wake: false });
+    }, PING_WAIT_MS);
+    sock.once('pong', onPong);
+    sock.ping();
+  }
 
   endpointList() {
     return [...this.endpoints.values()].map((ep) => ({
@@ -257,6 +283,10 @@ export class Wisp {
         ep.silent = false;
         this.log('endpoint.responsive', { endpoint: ep.id, identity: ep.identity }, { wake: false });
       }
+      if (ep.asleep) {
+        ep.asleep = false;
+        this.log('endpoint.awake', { endpoint: ep.id, identity: ep.identity }, { wake: false });
+      }
       this.fromEndpoint(ep, m);
     });
     ws.on('close', () => {
@@ -281,6 +311,8 @@ export class Wisp {
     }
     ep.socket = ws;
     ep.hidden = Boolean(hello.hidden);
+    ep.frozen = false;
+    ep.asleep = false;
     ep.caps = hello.caps ?? {};
     ep.lastBeat = Date.now();
     ep.silent = false;
@@ -306,6 +338,7 @@ export class Wisp {
     switch (m.t) {
       case 'hb': break;
       case 'visibility': ep.hidden = Boolean(m.hidden); break;
+      case 'frozen': ep.frozen = Boolean(m.frozen); break;
       case 'error': this.log('error', { ...m, endpoint: ep.id, identity: ep.identity }); break;
       case 'module.status': ep.status[m.name] = statusOf(m); this.save(null, ep); break;
       case 'msg': {
@@ -432,6 +465,7 @@ export class Wisp {
       backbone: { running: Boolean(this.worker), responsive: !this.backboneSilent, modules: withStatus(this.backbone.modules, this.backbone.status) },
       endpoints: [...this.endpoints.values()].map((ep) => ({
         id: ep.id, identity: ep.identity, connected: Boolean(ep.socket), responsive: !ep.silent, hidden: Boolean(ep.hidden),
+        frozen: Boolean(ep.frozen), asleep: Boolean(ep.asleep),
         lastSeen: ep.lastSeen, caps: ep.caps, modules: withStatus(ep.modules, ep.status),
       })),
       lastEvent: this.nextEventId - 1,
@@ -500,7 +534,7 @@ function groupKey(e) {
 }
 
 function persistable(ep) {
-  const { socket, lastBeat, silent, hidden, ...rest } = ep;
+  const { socket, lastBeat, silent, hidden, frozen, asleep, probing, ...rest } = ep;
   return rest;
 }
 

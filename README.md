@@ -132,7 +132,11 @@ that wakes an agent.
 
 A burst of identical errors is reported as the first occurrence plus one count once the
 burst ends. A tab or backbone stuck in a loop can't report itself, so both send
-heartbeats and the host reports the silence.
+heartbeats. When a visible tab goes quiet, the host pings it: browsers answer WebSocket
+pings outside the page's code, so a tab that answers is stuck (`endpoint.unresponsive`),
+and one that doesn't is suspended, asleep or offline (`endpoint.asleep`, no wake). Hidden
+tabs get three minutes, since browsers slow their timers, and tabs the browser froze are
+left alone.
 
 ## Access
 

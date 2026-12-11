@@ -266,5 +266,8 @@ setInterval(() => {
 // Browsers slow the timers of hidden tabs (to about once a minute after a while), so the
 // heartbeat gaps of a hidden tab say nothing about whether it hangs. The host is told.
 document.addEventListener('visibilitychange', () => send({ t: 'visibility', hidden: document.hidden }));
+// Chrome may freeze a background page outright; it says so first.
+document.addEventListener('freeze', () => send({ t: 'frozen', frozen: true }));
+document.addEventListener('resume', () => send({ t: 'frozen', frozen: false }));
 
 connect();
