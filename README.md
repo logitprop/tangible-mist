@@ -137,6 +137,11 @@ heartbeats and the host reports the silence.
   button; the click redeems it. Link previews fetch URLs and would otherwise burn it.
 - A joined browser can run the hub's code and send events, nothing else. Sockets from
   other origins are refused.
+- Opening an invite link of a hub this browser has already joined leads to the hub.
+- Only the hub itself and pages on the host's loopback may show a hub in a frame
+  (`MIST_FRAME_ANCESTORS` changes that), so a hub can live in an agent harness's viewer.
+  Over HTTPS the cookie is `SameSite=None; Secure; Partitioned`: it works in such a
+  frame, and the framed login is separate from the browser's own tabs.
 
 ## Installing a hub as an app
 

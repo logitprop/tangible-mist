@@ -83,6 +83,8 @@ export function startServer() {
     // Opening the link only shows a button: link previews and mail scanners fetch
     // URLs, and a GET that consumed the invite would burn it before the person clicks.
     if (req.method === 'GET') {
+      // Already joined: a link left behind (a bookmark, a pane's URL) leads to the hub.
+      if (hub.session(cookie(req))) return redirect(res, `/h/${encodeURIComponent(hub.id)}/`, 303);
       const inv = hub.invite(inviteToken);
       if (!inv) return page(res, 410, 'Invite used or expired', '<p>This invite link has been used or has expired. Ask for a new one.</p>');
       const who = inv.identity?.name ? ` as <b>${esc(inv.identity.name)}</b>` : '';
@@ -97,7 +99,9 @@ export function startServer() {
     const path = `/h/${encodeURIComponent(hub.id)}/`;
     res.writeHead(303, {
       location: path,
-      'set-cookie': `mist=${secret}; Path=${path}; HttpOnly; SameSite=Lax; Max-Age=31536000${secure ? '; Secure' : ''}`,
+      // Over HTTPS the cookie also works where a hub is framed by another site (a harness
+      // viewer's pane); Partitioned keeps that framed login apart from the top-level one.
+      'set-cookie': `mist=${secret}; Path=${path}; HttpOnly; Max-Age=31536000; ${secure ? 'SameSite=None; Secure; Partitioned' : 'SameSite=Lax'}`,
     });
     res.end();
   }
@@ -200,13 +204,16 @@ function send(res, status, body) {
   res.end(JSON.stringify(body, null, 2) + '\n');
 }
 
-function redirect(res, location) {
-  res.writeHead(301, { location });
+function redirect(res, location, status = 301) {
+  res.writeHead(status, { location });
   res.end();
 }
 
 function page(res, status, title, body, { bare = false, head = '' } = {}) {
-  res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
+  res.writeHead(status, {
+    'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
+    'content-security-policy': `frame-ancestors ${config.frameAncestors}`,
+  });
   const style = bare ? '' : '<style>body{font:16px/1.5 -apple-system,system-ui,sans-serif;max-width:32rem;margin:15vh auto;padding:0 1rem}</style>';
   res.end(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>${head}${style}</head><body>${body}</body></html>`);
 }

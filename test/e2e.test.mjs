@@ -96,6 +96,17 @@ test('the loop: join, push, swap, message, errors, reload, hangs', async (t) => 
     assert.equal(res.status, 410);
   });
 
+  await t.test('a used invite leads a joined browser to its hub; only local pages may frame it', async () => {
+    const [c] = await page.context().cookies();
+    const res = await fetch(url, { headers: { cookie: `mist=${c.value}` }, redirect: 'manual' });
+    assert.equal(res.status, 303);
+    assert.equal(res.headers.get('location'), '/h/demo/');
+    const shell = await fetch(`${origin}/h/demo/`, { headers: { cookie: `mist=${c.value}` } });
+    assert.equal(shell.status, 200);
+    assert.equal(shell.headers.get('content-security-policy'), "frame-ancestors 'self' http://127.0.0.1:* http://localhost:*");
+    assert.match(c.sameSite, /Lax/, 'over plain HTTP the cookie stays SameSite=Lax');
+  });
+
   let ep;
   await t.test('a new endpoint starts empty and wakes the agent', async () => {
     await page.getByText('empty endpoint').waitFor();
