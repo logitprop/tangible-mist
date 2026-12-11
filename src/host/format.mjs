@@ -20,7 +20,7 @@ export function formatEvent(e, { stackLines = 3 } = {}) {
   let line = `#${e.id} ${t} ${e.type} ${body}`.trimEnd();
   if (e.type === 'error' && e.stack && stackLines > 0) {
     const all = e.stack.split('\n').filter((l) => /^\s+at |@/.test(l));
-    const own = all.filter((l) => l.includes('mdui:'));
+    const own = all.filter((l) => l.includes('mist:'));
     const frames = (own.length ? own : all).slice(0, stackLines);
     if (frames.length) line += '\n    ' + frames.map((f) => f.trim()).join('\n    ');
   }

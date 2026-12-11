@@ -8,11 +8,9 @@ import { timingSafeEqual } from 'node:crypto';
 import { WebSocketServer } from 'ws';
 import { Hub, NAME_RE, httpError } from './hub.mjs';
 import { config, agentToken } from './config.mjs';
-import { parsePath } from '../shared/store.mjs';
 
 const FRAMEWORK_FILES = {
   'boot.js': new URL('../client/boot.js', import.meta.url),
-  'store.mjs': new URL('../shared/store.mjs', import.meta.url),
   'errors.mjs': new URL('../shared/errors.mjs', import.meta.url),
 };
 
@@ -85,7 +83,7 @@ export function startServer() {
     const path = `/h/${encodeURIComponent(hub.id)}/`;
     res.writeHead(303, {
       location: path,
-      'set-cookie': `mdui=${secret}; Path=${path}; HttpOnly; SameSite=Lax; Max-Age=31536000${secure ? '; Secure' : ''}`,
+      'set-cookie': `mist=${secret}; Path=${path}; HttpOnly; SameSite=Lax; Max-Age=31536000${secure ? '; Secure' : ''}`,
     });
     res.end();
   }
@@ -138,12 +136,6 @@ export function startServer() {
         return res.end(hub.readCode(kind, p[4], version));
       }
     }
-    if (p[3] === 'state' && m === 'GET') return send(res, 200, hub.getState(target));
-    if (p[3] === 'state' && m === 'POST') {
-      const { path = '', value } = await json(req);
-      hub.setState(target, Array.isArray(path) ? path : parsePath(path), value);
-      return send(res, 200, { ok: true });
-    }
     if (p[3] === 'eval' && m === 'POST') return send(res, 200, await hub.evaluate(target, await text(req)));
     if (p[3] === 'restart' && m === 'POST') { await hub.restart(target); return send(res, 200, { ok: true }); }
     throw httpError(404, 'unknown API path');
@@ -163,7 +155,7 @@ export function startServer() {
   });
 
   server.listen(config.port, config.bind, () => {
-    console.log(`mdui host on http://${config.bind}:${config.port} (public ${config.publicUrl}), ${hubs.size} hub(s)`);
+    console.log(`tangible-mist host on http://${config.bind}:${config.port} (public ${config.publicUrl}), ${hubs.size} hub(s)`);
   });
 
   const shutdown = () => {
@@ -184,7 +176,7 @@ function sameOrigin(req) {
 }
 
 function cookie(req) {
-  const m = /(?:^|;\s*)mdui=([^;]+)/.exec(req.headers.cookie ?? '');
+  const m = /(?:^|;\s*)mist=([^;]+)/.exec(req.headers.cookie ?? '');
   return m ? m[1] : null;
 }
 

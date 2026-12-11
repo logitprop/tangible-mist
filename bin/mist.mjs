@@ -4,27 +4,26 @@ import { readFileSync } from 'node:fs';
 import { config, agentToken } from '../src/host/config.mjs';
 import { formatEvent } from '../src/host/format.mjs';
 
-const USAGE = `mdui — drive a live UI from an agent
+const USAGE = `mist — tangible mist: drive a live UI from an agent
 
-  mdui serve                                 run the host
-  mdui hubs                                  list hubs
-  mdui hub <hub> [--notify <sh>]             create a hub; <sh> is run with each batch of events on stdin
-  mdui notify <hub> <sh>|off                 change how the agent is woken
-  mdui delete <hub>                          close a hub and delete everything in it
-  mdui invite <hub> [--name <n>] [--identity <json>] [--ttl <s|m|h|d>]
+  mist serve                                 run the host
+  mist hubs                                  list hubs
+  mist hub <hub> [--notify <sh>]             create a hub; <sh> is run with each batch of events on stdin
+  mist notify <hub> <sh>|off                 change how the agent is woken
+  mist delete <hub>                          close a hub and delete everything in it
+  mist invite <hub> [--name <n>] [--identity <json>] [--ttl <s|m|h|d>]
                                              single-use join link
-  mdui ls <hub>                              backbone and endpoints, with module versions and status
-  mdui push <hub> <target> <module> [file]   install or hot-swap a module (code from file or stdin)
-  mdui rm <hub> <target> <module>            unmount and remove a module
-  mdui code <hub> <target> <module> [--version <n>]
+  mist ls <hub>                              backbone and endpoints, with module versions and status
+  mist push <hub> <target> <module> [file]   install or hot-swap a module (code from file or stdin)
+  mist rm <hub> <target> <module>            unmount and remove a module
+  mist code <hub> <target> <module> [--version <n>]
                                              print a module's code (any earlier version too)
-  mdui state <hub> <target> [<path> <json>]  read state, or set the value at <path> ('.' = all)
-  mdui eval <hub> <target> [code]            run code there once (ctx in scope), print the result
-  mdui restart <hub> <target>                restart the backbone, or reload an endpoint
-  mdui events <hub> [--since <id>] [--wait <s>] [--json]
+  mist eval <hub> <target> [code]            run code there once (ctx in scope), print the result
+  mist restart <hub> <target>                restart the backbone, or reload an endpoint
+  mist events <hub> [--since <id>] [--wait <s>] [--json]
 
   <target> is "backbone", an endpoint id, or "all" (every endpoint the hub knows).
-  Environment: MDUI_URL (default ${config.apiUrl}), MDUI_STATE (default ${config.stateDir})`;
+  Environment: MIST_URL (default ${config.apiUrl}), MIST_STATE (default ${config.stateDir})`;
 
 const [cmd, ...rest] = process.argv.slice(2);
 const { args, flags } = parse(rest);
@@ -32,7 +31,7 @@ const { args, flags } = parse(rest);
 try {
   await main();
 } catch (err) {
-  console.error(`mdui: ${err.message}`);
+  console.error(`mist: ${err.message}`);
   process.exit(1);
 }
 
@@ -66,16 +65,6 @@ async function main() {
       const q = flags.version ? `?version=${enc(flags.version)}` : '';
       process.stdout.write(await call('GET', `${base()}/modules/${enc(need(2, 'module'))}${q}`, undefined, { raw: true }));
       return;
-    }
-    case 'state': {
-      if (args.length >= 4) return print(await call('POST', `${base()}/state`, { path: args[2], value: JSON.parse(args[3]) }));
-      const r = await call('GET', `${base()}/state`);
-      if (args[2]) {
-        let v = r.state;
-        for (const k of args[2].split(/[./]/).filter(Boolean)) v = v?.[k];
-        return print(v);
-      }
-      return print(r);
     }
     case 'eval': {
       const code = args[2] && args[2] !== '-' ? args[2] : readFileSync(0, 'utf8');
@@ -120,7 +109,7 @@ async function call(method, path, body, { raw = false } = {}) {
       method, headers, body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
     });
   } catch (err) {
-    throw new Error(`host not reachable at ${config.apiUrl} (${err.cause?.code ?? err.message}); start it with: mdui serve`);
+    throw new Error(`host not reachable at ${config.apiUrl} (${err.cause?.code ?? err.message}); start it with: mist serve`);
   }
   const t = await res.text();
   if (!res.ok) {

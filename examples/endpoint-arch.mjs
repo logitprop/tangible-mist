@@ -28,7 +28,7 @@ export default function mount(ctx) {
       <button style="margin-left:auto;font:inherit;padding:3px 10px">throw a test error</button>
     </div>
     <div class="legend" style="display:flex;gap:16px;margin:6px 0 2px;opacity:.85"></div>`;
-  for (const [k, label] of [['code', 'code from the agent'], ['message', 'message from a tab'], ['state', 'agent writes state'], ['error', 'error (skips the backbone)']]) {
+  for (const [k, label] of [['code', 'code from the agent'], ['message', 'message from a tab'], ['state', 'agent writes into the page'], ['error', 'error (skips the backbone)']]) {
     const s = document.createElement('span');
     s.innerHTML = `<span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${COLORS[k]};margin-right:5px"></span>${label}`;
     wrap.querySelector('.legend').append(s);
@@ -51,7 +51,7 @@ export default function mount(ctx) {
   T(stat, 36, 206, 'agent', { 'font-weight': 600, 'font-size': 15 });
   T(stat, 36, 228, 'Claude in a harness chat,', { 'font-size': 12 });
   T(stat, 36, 244, 'outside the UI', { 'font-size': 12 });
-  T(stat, 36, 272, 'hands: mdui CLI → API', { 'font-size': 12, fill: '#555' });
+  T(stat, 36, 272, 'hands: mist CLI → API', { 'font-size': 12, fill: '#555' });
   T(stat, 36, 290, 'senses: woken per batch', { 'font-size': 12, fill: '#555' });
 
   // host
@@ -72,7 +72,7 @@ export default function mount(ctx) {
     errBypass: line('M490,202 L460,202', { stroke: COLORS.error, 'stroke-dasharray': '4 3', 'marker-end': 'url(#arr)' }),
   };
   T(stat, 574, 272, 'postMessage', { 'font-size': 11, fill: '#777' });
-  T(stat, 228, 156, 'mdui → /api', { 'font-size': 11, fill: '#777' });
+  T(stat, 228, 156, 'mist → /api', { 'font-size': 11, fill: '#777' });
   T(stat, 228, 342, 'notify command', { 'font-size': 11, fill: '#777' });
 
   let arch = { backbone: [], endpoints: [] };
@@ -160,12 +160,16 @@ export default function mount(ctx) {
   obs.observe(app, { childList: true });
   ctx.cleanup(() => obs.disconnect());
 
-  let seen = ctx.state.notes?.length ?? 0;
-  ctx.watch(() => {
-    const notes = ctx.state.notes ?? [];
-    if (notes.length > seen && notes.at(-1).from === 'agent') pulse('state', [{ path: P.hands }, { path: P.apiSock }, { path: toMe() }]);
-    seen = notes.length;
-  });
+  // With the store module loaded, the agent's replies (written into the store) show as pulses.
+  const { store } = globalThis;
+  if (store) {
+    let seen = store.state.notes?.length ?? 0;
+    ctx.cleanup(store.watch(() => {
+      const notes = store.state.notes ?? [];
+      if (notes.length > seen && notes.at(-1).from === 'agent') pulse('state', [{ path: P.hands }, { path: P.apiSock }, { path: toMe() }]);
+      seen = notes.length;
+    }));
+  }
 
   const onError = () => pulse('error', [{ path: toMe(), rev: true }, { path: P.errBypass }, { path: P.senses }]);
   ctx.listen(window, 'error', onError);

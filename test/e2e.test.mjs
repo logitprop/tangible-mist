@@ -10,7 +10,7 @@ import WebSocket from 'ws';
 
 const port = 5300 + Math.floor(Math.random() * 500);
 const origin = `http://127.0.0.1:${port}`;
-const stateDir = mkdtempSync(join(tmpdir(), 'mdui-e2e-'));
+const stateDir = mkdtempSync(join(tmpdir(), 'mist-e2e-'));
 const sink = join(stateDir, 'agent-inbox.txt');
 let host, browser, token;
 
@@ -38,8 +38,8 @@ const until = async (what, fn, ms = 5000) => {
 const event = (pred, what, ms) => until(what, async () => (await events()).find(pred), ms);
 
 async function startHost() {
-  host = spawn(process.execPath, ['bin/mdui.mjs', 'serve'], {
-    env: { ...process.env, MDUI_STATE: stateDir, MDUI_PORT: String(port) },
+  host = spawn(process.execPath, ['bin/mist.mjs', 'serve'], {
+    env: { ...process.env, MIST_STATE: stateDir, MIST_PORT: String(port) },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   await new Promise((resolve) => host.stdout.once('data', resolve));
@@ -48,14 +48,14 @@ async function startHost() {
 before(async () => {
   await startHost();
   token = readFileSync(join(stateDir, 'agent-token'), 'utf8').trim();
-  await api('POST', '/api/hubs', { id: 'demo', notify: `cat >> '${sink}'; echo "--- $MDUI_TITLE" >> '${sink}'` });
+  await api('POST', '/api/hubs', { id: 'demo', notify: `cat >> '${sink}'; echo "--- $MIST_TITLE" >> '${sink}'` });
   browser = await chromium.launch();
 });
 
 after(async () => {
   await browser?.close();
   host?.kill();
-  if (process.env.MDUI_E2E_KEEP) console.log(`kept ${stateDir}`);
+  if (process.env.MIST_E2E_KEEP) console.log(`kept ${stateDir}`);
   else rmSync(stateDir, { recursive: true, force: true });
 });
 
@@ -69,17 +69,20 @@ async function join_(name) {
   return { page, url };
 }
 
+const STORE = readFileSync(new URL('../examples/endpoint-store.mjs', import.meta.url), 'utf8');
 const COUNTER = (label) => `
 export default function mount(ctx) {
-  ctx.state.count ??= 0;
+  const { store } = globalThis;
+  store.state.count ??= 0;
   const b = document.createElement('button');
   b.id = 'counter';
-  const render = () => { b.textContent = '${label} ' + ctx.state.count; };
-  ctx.listen(b, 'click', () => { ctx.state.count++; ctx.send({ clicked: ctx.state.count }); });
-  ctx.watch(render);
+  const render = () => { b.textContent = '${label} ' + store.state.count; };
+  ctx.listen(b, 'click', () => { store.state.count++; ctx.send({ clicked: store.state.count }); });
+  ctx.cleanup(store.watch(render));
   render();
   ctx.root.append(b);
 }`;
+const count = async (ep) => (await api('POST', `/api/hubs/demo/${ep}/eval`, 'return store.raw().count')).value;
 
 test('the loop: join, push, swap, message, errors, reload, hangs', async (t) => {
   const { page, url } = await join_('Guest');
@@ -98,17 +101,25 @@ test('the loop: join, push, swap, message, errors, reload, hangs', async (t) => 
     await until('notify delivery', () => existsSync(sink) && readFileSync(sink, 'utf8').includes('endpoint.new'));
   });
 
-  await t.test('push installs a module; state is mirrored to the host', async () => {
+  await t.test('push installs modules; messages go through the backbone; the agent reads state by eval', async () => {
     await push('backbone', 'relay', `export default (ctx) => { ctx.onMessage((d, from) => ctx.notify('click', { d, from: from.endpoint })); }`);
+    await push(ep, 'store', STORE);
     await push(ep, 'counter', COUNTER('Count'));
     await page.locator('#counter').click();
     await page.locator('#counter').click();
     assert.equal(await page.locator('#counter').textContent(), 'Count 2');
-    await until('state mirror', async () => (await api('GET', `/api/hubs/demo/${ep}/state`)).state.count === 2);
+    assert.equal(await count(ep), 2);
     await event((e) => e.type === 'notify' && e.data?.d?.clicked === 2, 'backbone notify');
   });
 
-  await t.test('hot-swap keeps state', async () => {
+  await t.test('the host keeps no copy of a tab\'s state', async () => {
+    const res = await fetch(`${origin}/api/hubs/demo/${ep}/state`, { headers: { authorization: `Bearer ${token}` } });
+    assert.equal(res.status, 404);
+    const record = readFileSync(join(stateDir, 'hubs', 'demo', 'endpoints', `${ep}.json`), 'utf8');
+    assert.doesNotMatch(record, /"count"/);
+  });
+
+  await t.test('hot-swap keeps state that lives outside the swapped module', async () => {
     await push(ep, 'counter', COUNTER('Clicks:'));
     await until('new label', async () => (await page.locator('#counter').textContent()) === 'Clicks: 2');
   });
@@ -119,7 +130,7 @@ test('the loop: join, push, swap, message, errors, reload, hangs', async (t) => 
     const e = await event((e) => e.type === 'error' && e.module === 'broken', 'error event');
     assert.equal(e.phase, 'mount');
     assert.equal(e.version, 1);
-    assert.match(e.stack, /mdui:broken@1/);
+    assert.match(e.stack, /mist:broken@1/);
     assert.equal(await page.locator('#counter').textContent(), 'Clicks: 2');
   });
 
@@ -132,7 +143,7 @@ test('the loop: join, push, swap, message, errors, reload, hangs', async (t) => 
     await api('DELETE', `/api/hubs/demo/${ep}/modules/storm`);
   });
 
-  await t.test('reload rebuilds the endpoint from the host: same id, code and state', async () => {
+  await t.test('reload: the host rebuilds the code, the store module restores its state', async () => {
     await page.reload();
     await until('rebuilt', async () => (await page.locator('#counter').textContent().catch(() => '')) === 'Clicks: 2');
     const o = await api('GET', '/api/hubs/demo');
@@ -140,8 +151,8 @@ test('the loop: join, push, swap, message, errors, reload, hangs', async (t) => 
     assert.equal(o.endpoints[0].id, ep);
   });
 
-  await t.test('the agent can set state and evaluate in the page', async () => {
-    await api('POST', `/api/hubs/demo/${ep}/state`, { path: 'count', value: 40 });
+  await t.test('the agent can write state and read the page by eval', async () => {
+    await api('POST', `/api/hubs/demo/${ep}/eval`, 'store.state.count = 40');
     await until('state set', async () => (await page.locator('#counter').textContent()) === 'Clicks: 40');
     const r = await api('POST', `/api/hubs/demo/${ep}/eval`, `return document.querySelector('#counter').textContent`);
     assert.deepEqual(r, { ok: true, value: 'Clicks: 40' });
@@ -157,7 +168,7 @@ test('the loop: join, push, swap, message, errors, reload, hangs', async (t) => 
   await t.test('a socket from another origin is refused even with the cookie', async () => {
     const [c] = await page.context().cookies();
     const code = await new Promise((resolve) => {
-      const ws = new WebSocket(`ws://127.0.0.1:${port}/h/demo/ws`, { headers: { cookie: `mdui=${c.value}`, origin: 'https://evil.example' } });
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/h/demo/ws`, { headers: { cookie: `mist=${c.value}`, origin: 'https://evil.example' } });
       ws.on('unexpected-response', (_, res) => resolve(res.statusCode));
       ws.on('open', () => resolve('open'));
     });
@@ -168,14 +179,14 @@ test('the loop: join, push, swap, message, errors, reload, hangs', async (t) => 
     const stopped = new Promise((resolve) => host.once('exit', resolve));
     host.kill('SIGTERM');
     await stopped;
-    await page.locator('mdui-chrome .dot.disconnected').waitFor({ state: 'attached' });
+    await page.locator('mist-chrome .dot.disconnected').waitFor({ state: 'attached' });
     await startHost();
-    await page.locator('mdui-chrome .dot.connected').waitFor({ state: 'attached', timeout: 15000 });
+    await page.locator('mist-chrome .dot.connected').waitFor({ state: 'attached', timeout: 15000 });
     assert.equal(await page.locator('#counter').textContent(), 'Clicks: 40');
     const o = await api('GET', '/api/hubs/demo');
     assert.equal(o.endpoints.find((e) => e.id === ep).connected, true);
     await page.locator('#counter').click();
-    await until('state after restart', async () => (await api('GET', `/api/hubs/demo/${ep}/state`)).state.count === 41);
+    await until('state after restart', async () => (await count(ep)) === 41);
   });
 
   await t.test('deleting a hub disconnects its tabs for good', async () => {
@@ -184,11 +195,11 @@ test('the loop: join, push, swap, message, errors, reload, hangs', async (t) => 
     const p3 = await browser.newPage();
     await p3.goto(url);
     await p3.getByRole('button', { name: 'Join' }).click();
-    await p3.locator('mdui-chrome .dot.connected').waitFor({ state: 'attached' });
+    await p3.locator('mist-chrome .dot.connected').waitFor({ state: 'attached' });
     await api('DELETE', '/api/hubs/gone');
-    await p3.locator('mdui-chrome .dot.disconnected').waitFor({ state: 'attached' });
+    await p3.locator('mist-chrome .dot.disconnected').waitFor({ state: 'attached' });
     await new Promise((r) => setTimeout(r, 1500));
-    assert.equal(await p3.locator('mdui-chrome .dot.disconnected').count(), 1);
+    assert.equal(await p3.locator('mist-chrome .dot.disconnected').count(), 1);
     assert.equal((await fetch(`${origin}/h/gone/`)).status, 404);
     await p3.close();
   });

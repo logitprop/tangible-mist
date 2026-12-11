@@ -1,39 +1,30 @@
 // The backbone's wrapper, run in a worker thread per hub. Framework code: it loads the
-// agent's backbone modules, keeps the backbone state, and reports errors straight to
-// the host over its own channel, never through agent code.
+// agent's backbone modules and reports errors straight to the host over its own channel,
+// never through agent code. It keeps no application state; ctx.dir is a directory the
+// modules may persist into.
 import { parentPort, workerData } from 'node:worker_threads';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createStore } from '../shared/store.mjs';
 import { createErrorReporter, describeError } from '../shared/errors.mjs';
 
-const { hub, codeDir } = workerData;
+const { hub, codeDir, dataDir } = workerData;
 const post = (m) => parentPort.postMessage(m);
 const modules = new Map();
 const handlers = { message: new Set(), join: new Set(), leave: new Set() };
 let endpoints = workerData.endpoints;
-let stateTimer = null;
 let loadQueue = Promise.resolve();
 const AsyncFunction = (async () => {}).constructor;
-
-const store = createStore(workerData.state ?? {}, {
-  onChange: () => {
-    clearTimeout(stateTimer);
-    stateTimer = setTimeout(() => post({ t: 'state', state: store.snapshot() }), 100);
-  },
-  onWatcherError: (err, inst) => reportError(err, { module: inst?.name, version: inst?.version, phase: 'watch' }),
-});
 
 const report = createErrorReporter((e) => post({ t: 'error', ...e }));
 
 function reportError(err, extra = {}) {
   const info = describeError(err);
-  info.stack = info.stack.split(pathToFileURL(codeDir).href + '/').join('mdui:').split(codeDir + '/').join('mdui:');
-  info.stack = info.stack.replace(/mdui:([^/\s)]+)\/(\d+)\.mjs/g, 'mdui:$1@$2');
-  const m = /mdui:([^@\s)]+)@(\d+)/.exec(info.stack);
+  info.stack = info.stack.split(pathToFileURL(codeDir).href + '/').join('mist:').split(codeDir + '/').join('mist:');
+  info.stack = info.stack.replace(/mist:([^/\s)]+)\/(\d+)\.mjs/g, 'mist:$1@$2');
+  const m = /mist:([^@\s)]+)@(\d+)/.exec(info.stack);
   const where = m ? { module: m[1], version: Number(m[2]) } : {};
-  const frame = info.stack.split('\n').find((l) => l.includes('mdui:'))?.trim() ?? '';
+  const frame = info.stack.split('\n').find((l) => l.includes('mist:'))?.trim() ?? '';
   report({ source: 'backbone', ...where, ...defined(extra), ...info, frame });
 }
 
@@ -66,7 +57,6 @@ parentPort.on('message', (msg) => {
       break;
     case 'join': call('join', msg.endpoint); break;
     case 'leave': call('leave', msg.endpoint); break;
-    case 'state.set': store.set(msg.path, msg.value); break;
     case 'eval': runEval(msg); break;
   }
 });
@@ -123,17 +113,12 @@ function makeCtx(inst) {
   };
   return {
     hub,
-    state: store.state,
+    dir: dataDir,
     module: { name: inst.name, version: inst.version },
     endpoints: () => endpoints,
     onMessage: on('message'),
     onJoin: on('join'),
     onLeave: on('leave'),
-    watch(fn) {
-      const off = store.watch(fn, inst);
-      inst.cleanups.push(off);
-      return off;
-    },
     send: (endpoint, data, to) => post({ t: 'send', endpoint, data, to }),
     broadcast: (data, to) => post({ t: 'broadcast', data, to }),
     push: (endpoint, name, code) => post({ t: 'push', endpoint, name, code, by: inst.name }),
@@ -145,7 +130,7 @@ function makeCtx(inst) {
 
 async function runEval({ id, code }) {
   try {
-    const value = await new AsyncFunction('ctx', code)({ hub, state: store.state, store, modules, endpoints, handlers });
+    const value = await new AsyncFunction('ctx', code)({ hub, dir: dataDir, modules, endpoints, handlers });
     post({ t: 'eval.result', id, ok: true, value: toWire(value) });
   } catch (err) {
     post({ t: 'eval.result', id, ok: false, error: describeError(err) });

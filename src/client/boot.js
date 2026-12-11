@@ -1,11 +1,11 @@
-// The endpoint wrapper. It is framework code: the agent swaps modules through it and
-// cannot swap it. It connects to the host, loads the modules it is sent, keeps the
-// endpoint's state, and reports every error straight to the host.
-import { createStore } from '/_/store.mjs';
+// The tab wrapper. It is framework code: the agent swaps modules through it and cannot
+// swap it. It connects to the host, loads the modules it is sent, reports every error
+// straight to the host, and runs the agent's eval. It keeps no application state:
+// modules decide what they keep and where.
 import { createErrorReporter, describeError } from '/_/errors.mjs';
 
 const hub = decodeURIComponent(location.pathname.split('/')[2]);
-const endpointKey = `mdui:endpoint:${hub}`;
+const endpointKey = `mist:endpoint:${hub}`;
 const app = document.getElementById('app');
 const modules = new Map();
 const urlToModule = new Map();
@@ -19,18 +19,8 @@ let identity = null;
 let welcomed = false;
 let retryMs = 500;
 let loadQueue = Promise.resolve();
-let stateTimer = null;
 
 const chrome = makeChrome();
-
-const store = createStore({}, {
-  onChange: () => {
-    clearTimeout(stateTimer);
-    stateTimer = setTimeout(() => send({ t: 'state', state: store.snapshot() }), 150);
-  },
-  onWatcherError: (err, inst) => reportError(err, { module: inst?.name, version: inst?.version, phase: 'watch' }),
-});
-
 const report = createErrorReporter((e) => send({ t: 'error', ...e }));
 
 function reportError(err, extra = {}) {
@@ -53,9 +43,7 @@ function connect() {
   url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
   chrome.status('connecting');
   ws = new WebSocket(url);
-  ws.onopen = () => {
-    ws.send(JSON.stringify({ t: 'hello', endpoint, caps: caps(), state: welcomed ? store.snapshot() : null }));
-  };
+  ws.onopen = () => ws.send(JSON.stringify({ t: 'hello', endpoint, caps: caps() }));
   ws.onmessage = (ev) => {
     let msg;
     try { msg = JSON.parse(ev.data); } catch (err) { reportError(err, { phase: 'framework' }); return; }
@@ -71,12 +59,10 @@ function connect() {
 
 function handle(msg) {
   switch (msg.t) {
-    case 'welcome': {
-      const fresh = !welcomed;
+    case 'welcome':
       endpoint = msg.endpoint;
       identity = msg.identity;
       sessionStorage.setItem(endpointKey, endpoint);
-      if (fresh) store.set([], msg.state ?? {});
       welcomed = true;
       retryMs = 500;
       chrome.status('connected', `endpoint ${endpoint}`);
@@ -90,10 +76,8 @@ function handle(msg) {
         }
       });
       break;
-    }
     case 'push': enqueue(() => install(msg.name, msg.version, msg.code)); break;
     case 'remove': enqueue(() => remove(msg.name)); break;
-    case 'state.set': store.set(msg.path, msg.value); break;
     case 'msg':
       for (const h of [...handlers]) {
         if (msg.to && msg.to !== h.inst.name) continue;
@@ -127,7 +111,7 @@ async function install(name, version, code) {
       modules.set(name, { name, version: null, root, cleanups: [] });
       showFailure(root, `${name}@${version}`, err);
     }
-    chrome.empty(modules.size === 0);
+    chrome.empty(false);
     return;
   }
   const prev = modules.get(name);
@@ -177,7 +161,6 @@ function newRoot(name) {
 function makeCtx(inst) {
   return {
     root: inst.root,
-    state: store.state,
     module: { name: inst.name, version: inst.version },
     endpoint: { id: endpoint, identity, caps: caps() },
     send: (data) => send({ t: 'msg', module: inst.name, data }),
@@ -185,11 +168,6 @@ function makeCtx(inst) {
       const h = { fn, inst };
       handlers.add(h);
       const off = () => handlers.delete(h);
-      inst.cleanups.push(off);
-      return off;
-    },
-    watch(fn) {
-      const off = store.watch(fn, inst);
       inst.cleanups.push(off);
       return off;
     },
@@ -205,9 +183,7 @@ function makeCtx(inst) {
 
 async function runEval({ id, code }) {
   try {
-    const value = await new AsyncFunction('ctx', code)({
-      state: store.state, store, modules, endpoint, identity, document, app,
-    });
+    const value = await new AsyncFunction('ctx', code)({ modules, endpoint, identity, document, app });
     send({ t: 'eval.result', id, ok: true, value: toWire(value) });
   } catch (err) {
     const info = describeError(err);
@@ -235,22 +211,22 @@ function caps() {
   };
 }
 
-// Stacks name modules by blob URL; rewrite them as mdui:<name>@<version> so they read.
+// Stacks name modules by blob URL; rewrite them as mist:<name>@<version> so they read.
 function readableStack(stack) {
   let out = stack;
   for (const [url, m] of urlToModule) {
-    if (out.includes(url)) out = out.split(url).join(`mdui:${m.module}@${m.version}`);
+    if (out.includes(url)) out = out.split(url).join(`mist:${m.module}@${m.version}`);
   }
   return out;
 }
 
 function attribute(stack) {
-  const m = /mdui:([^@\s)]+)@(\d+)/.exec(stack);
+  const m = /mist:([^@\s)]+)@(\d+)/.exec(stack);
   return m ? { module: m[1], version: Number(m[2]) } : {};
 }
 
 function firstFrame(stack) {
-  return stack.split('\n').find((l) => /mdui:|\bat\b|@/.test(l) && !/^\w*Error\b/.test(l))?.trim() ?? '';
+  return stack.split('\n').find((l) => /mist:|\bat\b|@/.test(l) && !/^\w*Error\b/.test(l))?.trim() ?? '';
 }
 
 function defined(o) {
@@ -265,7 +241,7 @@ function showFailure(root, label, err) {
 }
 
 function makeChrome() {
-  const host = document.createElement('mdui-chrome');
+  const host = document.createElement('mist-chrome');
   const shadow = host.attachShadow({ mode: 'open' });
   shadow.innerHTML = `<style>
     .dot{position:fixed;right:8px;bottom:8px;width:9px;height:9px;border-radius:50%;background:#aaa;z-index:2147483647;opacity:.8}

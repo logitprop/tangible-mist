@@ -27,11 +27,11 @@ export class Hub {
   constructor(root, id) {
     this.id = id;
     this.dir = join(root, id);
-    for (const d of ['endpoints', 'code/endpoint', 'code/backbone']) mkdirSync(join(this.dir, d), { recursive: true });
+    for (const d of ['endpoints', 'code/endpoint', 'code/backbone', 'data']) mkdirSync(join(this.dir, d), { recursive: true });
     this.meta = readJson(join(this.dir, 'hub.json'));
     this.invites = readJson(join(this.dir, 'invites.json')) ?? {};
     this.sessions = readJson(join(this.dir, 'sessions.json')) ?? {};
-    this.backbone = readJson(join(this.dir, 'backbone.json')) ?? { modules: [], status: {}, state: {} };
+    this.backbone = readJson(join(this.dir, 'backbone.json')) ?? { modules: [], status: {} };
     this.endpoints = new Map();
     for (const f of readdirSync(join(this.dir, 'endpoints'))) {
       if (!f.endsWith('.json')) continue;
@@ -137,10 +137,10 @@ export class Hub {
       batch.length > shown.length ? `(${batch.length - shown.length} earlier events not shown)` : null,
       ...shown.map((e) => formatEvent(e)),
       '',
-      `Full detail: mdui events ${this.id} --since ${batch[0].id - 1} --json`,
+      `Full detail: mist events ${this.id} --since ${batch[0].id - 1} --json`,
     ].filter((l) => l !== null).join('\n') + '\n';
     const ok = await runCommand(this.meta.notify, body, {
-      MDUI_HUB: this.id, MDUI_TITLE: title, MDUI_FIRST: String(batch[0].id), MDUI_LAST: String(batch.at(-1).id),
+      MIST_HUB: this.id, MIST_TITLE: title, MIST_FIRST: String(batch[0].id), MIST_LAST: String(batch.at(-1).id),
     });
     s.running = false;
     if (ok) {
@@ -164,8 +164,8 @@ export class Hub {
       workerData: {
         hub: this.id,
         codeDir: join(this.dir, 'code', 'backbone'),
+        dataDir: join(this.dir, 'data'),
         modules: this.backbone.modules,
-        state: this.backbone.state,
         endpoints: this.endpointList(),
       },
     });
@@ -202,7 +202,6 @@ export class Hub {
     }
     switch (m.t) {
       case 'hb': break;
-      case 'state': this.backbone.state = m.state; this.save('backbone'); break;
       case 'error': this.log('error', m); break;
       case 'module.status': this.backbone.status[m.name] = statusOf(m); this.save('backbone'); break;
       case 'forward': this.log('message', { endpoint: m.from.endpoint, identity: m.from.identity, module: m.from.module, data: m.data }); break;
@@ -283,10 +282,8 @@ export class Hub {
     // A duplicated tab copies sessionStorage, so two live tabs can claim one endpoint id.
     const isNew = !ep || ep.session !== session.hash || Boolean(ep.socket);
     if (isNew) {
-      ep = { id: newId('e'), session: session.hash, identity: session.identity, caps: {}, modules: [], status: {}, state: {}, created: new Date().toISOString() };
+      ep = { id: newId('e'), session: session.hash, identity: session.identity, caps: {}, modules: [], status: {}, created: new Date().toISOString() };
       this.endpoints.set(ep.id, ep);
-    } else if (hello.state) {
-      ep.state = hello.state;
     }
     ep.socket = ws;
     ep.caps = hello.caps ?? {};
@@ -298,7 +295,6 @@ export class Hub {
       t: 'welcome',
       endpoint: ep.id,
       identity: ep.identity,
-      state: ep.state,
       modules: ep.modules.map((m) => ({ ...m, code: this.readCode('endpoint', m.name, m.version) })),
     });
     this.log(isNew ? 'endpoint.new' : 'endpoint.connected', { endpoint: ep.id, identity: ep.identity, caps: ep.caps }, { wake: isNew });
@@ -310,7 +306,6 @@ export class Hub {
   fromEndpoint(ep, m) {
     switch (m.t) {
       case 'hb': break;
-      case 'state': ep.state = m.state; this.save(null, ep); break;
       case 'error': this.log('error', { ...m, endpoint: ep.id, identity: ep.identity }); break;
       case 'module.status': ep.status[m.name] = statusOf(m); this.save(null, ep); break;
       case 'msg': {
@@ -385,23 +380,6 @@ export class Hub {
     const d = join(this.dir, 'code', kind, name);
     if (!existsSync(d)) return [];
     return readdirSync(d).map((f) => Number.parseInt(f, 10)).filter(Number.isFinite).sort((a, b) => a - b);
-  }
-
-  getState(target) {
-    if (target === 'backbone') return { state: this.backbone.state, live: Boolean(this.worker) };
-    const [ep] = this.targetsOf(target);
-    return { state: ep.state, live: Boolean(ep.socket), lastSeen: ep.lastSeen };
-  }
-
-  setState(target, path, value) {
-    if (target === 'backbone') {
-      if (!this.toBackbone({ t: 'state.set', path, value })) throw httpError(409, 'backbone is not running');
-      return;
-    }
-    for (const ep of this.targetsOf(target)) {
-      if (!ep.socket) throw httpError(409, `endpoint ${ep.id} is not connected; its state lives in its page`);
-      sendTo(ep, { t: 'state.set', path, value });
-    }
   }
 
   evaluate(target, code) {
