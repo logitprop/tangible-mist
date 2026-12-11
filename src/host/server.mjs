@@ -8,6 +8,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { WebSocketServer } from 'ws';
 import { Wisp, NAME_RE, httpError } from './wisp.mjs';
 import { config, agentToken } from './config.mjs';
+import { vapidKeys } from './webpush.mjs';
 
 const FRAMEWORK_FILES = {
   'boot.js': new URL('../client/boot.js', import.meta.url),
@@ -18,9 +19,10 @@ export function startServer() {
   const wispsDir = join(config.stateDir, 'wisps');
   mkdirSync(wispsDir, { recursive: true });
   const token = Buffer.from(agentToken({ create: true }));
+  const push = { vapid: vapidKeys(join(config.stateDir, 'vapid.json')), subject: config.publicUrl, hosts: config.pushHosts };
   const wisps = new Map();
   for (const id of readdirSync(wispsDir)) {
-    if (existsSync(join(wispsDir, id, 'wisp.json'))) wisps.set(id, new Wisp(wispsDir, id));
+    if (existsSync(join(wispsDir, id, 'wisp.json'))) wisps.set(id, new Wisp(wispsDir, id, push));
   }
   const secure = config.publicUrl.startsWith('https:');
   const wss = new WebSocketServer({ noServer: true, maxPayload: 8 * 1024 * 1024 });
@@ -53,6 +55,10 @@ export function startServer() {
       if (parts[2] === 'manifest.webmanifest' && parts.length === 3) {
         res.writeHead(200, { 'content-type': 'application/manifest+json', 'cache-control': 'no-cache' });
         return res.end(JSON.stringify(manifest(wisp)));
+      }
+      if (parts[2] === 'sw.js' && parts.length === 3) {
+        res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' });
+        return res.end(readFileSync(new URL('../client/sw.js', import.meta.url)));
       }
       if (parts[2] === 'icon.svg' && parts.length === 3) {
         res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'no-cache' });
@@ -114,7 +120,7 @@ export function startServer() {
       const { id, notify = null } = await json(req);
       if (!NAME_RE.test(id ?? '')) throw httpError(400, 'wisp id: letters, digits, - and _ only');
       if (wisps.has(id)) throw httpError(409, `wisp ${id} exists`);
-      wisps.set(id, Wisp.create(wispsDir, id, { notify }));
+      wisps.set(id, Wisp.create(wispsDir, id, { notify }, push));
       return send(res, 201, wisps.get(id).overview());
     }
     const wisp = wisps.get(p[1]);

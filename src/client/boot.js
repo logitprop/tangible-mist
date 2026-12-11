@@ -20,6 +20,44 @@ let welcomed = false;
 let retryMs = 500;
 let loadQueue = Promise.resolve();
 
+// PUSH. The service worker is registered at load, so that enable() can subscribe as the
+// very first thing in a tap: iOS only allows it in direct response to a user gesture.
+const pushScope = `/w/${encodeURIComponent(wisp)}/`;
+const pushSupported = 'serviceWorker' in navigator && 'PushManager' in window && typeof Notification !== 'undefined';
+let pushKey = null;
+let pushReg = null;
+if (pushSupported) {
+  navigator.serviceWorker.register(`${pushScope}sw.js`, { scope: pushScope })
+    .then((reg) => { pushReg = reg; })
+    .catch((err) => reportError(err, { phase: 'push' }));
+}
+const keyBytes = (b64) => Uint8Array.from(atob(b64.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+const push = {
+  supported: pushSupported,
+  async state() {
+    if (!pushSupported) return 'unsupported';
+    if (Notification.permission === 'denied') return 'denied';
+    const sub = await pushReg?.pushManager.getSubscription();
+    return sub ? 'on' : 'off';
+  },
+  async enable() {
+    if (!pushSupported) throw new Error('push is not available here (on an iPhone: add the wisp to the Home Screen and open it from there)');
+    if (!pushKey) throw new Error('push is not set up on this host');
+    const reg = pushReg ?? (pushReg = await navigator.serviceWorker.register(`${pushScope}sw.js`, { scope: pushScope }));
+    const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(pushKey) });
+    send({ t: 'push.subscribe', subscription: sub.toJSON() });
+    return 'on';
+  },
+  async disable() {
+    const sub = await pushReg?.pushManager.getSubscription();
+    if (sub) {
+      send({ t: 'push.unsubscribe', endpoint: sub.endpoint });
+      await sub.unsubscribe();
+    }
+    return 'off';
+  },
+};
+
 const chrome = makeChrome();
 const report = createErrorReporter((e) => send({ t: 'error', ...e }));
 
@@ -62,7 +100,10 @@ function handle(msg) {
     case 'welcome':
       endpoint = msg.endpoint;
       identity = msg.identity;
+      pushKey = msg.push?.key ?? null;
       sessionStorage.setItem(endpointKey, endpoint);
+      // The host may have dropped or never stored this browser's subscription: say it again.
+      pushReg?.pushManager.getSubscription().then((sub) => sub && send({ t: 'push.subscribe', subscription: sub.toJSON() })).catch(() => {});
       welcomed = true;
       retryMs = 500;
       chrome.status('connected', `endpoint ${endpoint}`);
@@ -154,6 +195,7 @@ function makeCtx(inst, handoff, previous) {
     handoff,
     module: { name: inst.name, version: inst.version, previous },
     endpoint: { id: endpoint, identity, caps: caps() },
+    push,
     send: (data) => send({ t: 'msg', module: inst.name, data }),
     on(fn) {
       const h = { fn, inst };

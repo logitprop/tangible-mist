@@ -166,6 +166,29 @@ An installed app opens a new window, which is a new, empty endpoint: let the bac
 it up in `onJoin`, and keep what must outlive a window with the backbone, not in the
 browser.
 
+## Push notifications
+
+A wisp can notify people whose tabs are closed (on an iPhone, the wisp must be added to the
+Home Screen and opened from there). A tab module offers the switch, and only a tap or click
+may call it:
+
+```js
+ctx.listen(button, 'click', () => ctx.push.enable());   // asks permission, subscribes
+await ctx.push.state();                                  // 'on' | 'off' | 'denied' | 'unsupported'
+```
+
+The backbone sends to a person (by invite name), an endpoint id, or `'*'`:
+
+```js
+const { sent, gone, failed } = await ctx.pushTo('Alice', { title: 'Bo', body: 'Are you coming?', url: '/w/demo/' });
+```
+
+The host signs with its own VAPID key (kept in the state directory) and encrypts each
+message for the receiving browser (RFC 8291 and 8292, `node:crypto` only). Endpoints must
+belong to a known push service (`MIST_PUSH_HOSTS`), so a joined browser can't aim the host
+at addresses inside its network. Subscriptions the push service no longer knows are dropped;
+other failures are reported as `push.failed`.
+
 ## Examples
 
 `examples/` holds the modules of a first session. Push the store before the modules

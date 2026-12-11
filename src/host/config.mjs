@@ -15,6 +15,10 @@ export const config = {
   // (an agent harness's viewer, for one). Anything else could frame a joined wisp and
   // steer clicks into it.
   frameAncestors: process.env.MIST_FRAME_ANCESTORS ?? "'self' http://127.0.0.1:* http://localhost:*",
+  // The host POSTs to whatever push endpoint a browser hands it; only these push services
+  // may receive, or a guest could aim the host at addresses inside its network.
+  pushHosts: (process.env.MIST_PUSH_HOSTS ?? 'push.apple.com,googleapis.com,push.services.mozilla.com,notify.windows.com')
+    .split(',').map((h) => h.trim()).filter(Boolean),
 };
 
 export function agentToken({ create = false } = {}) {

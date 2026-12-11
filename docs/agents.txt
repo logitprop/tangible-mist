@@ -93,6 +93,8 @@ A module is an ES module. Its default export is mount(ctx). mount may return a c
 
 Endpoint ctx:
   handoff, module {name, version, previous}, endpoint {id, identity, caps},
+  push.enable()  (only from a tap or click; iPhone: Home Screen app only), push.state(),
+  push.disable(), push.supported,
   send(data)                 message to the backbone
   on(fn)                     messages from the backbone (fn(data))
   listen(target, type, fn)   addEventListener, released on swap
@@ -107,6 +109,8 @@ Backbone ctx:
   code(name, version)        an endpoint module's code, from disk
   endpoints()                every endpoint the wisp knows
   notify(title, data)        wake the agent
+  pushTo(who, {title, body, url, tag})   a push notification to a person (invite name),
+                             an endpoint id or '*'; resolves to {sent, gone, failed}
   cleanup(fn)
   With no onMessage handler installed, endpoint messages reach you as `message` events;
   with no onJoin handler, new tabs reach you as `endpoint.new`.

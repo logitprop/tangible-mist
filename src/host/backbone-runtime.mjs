@@ -14,6 +14,13 @@ const modules = new Map();
 const handlers = { message: new Set(), join: new Set(), leave: new Set() };
 let endpoints = workerData.endpoints;
 let loadQueue = Promise.resolve();
+const pushWaits = new Map();
+let pushSeq = 0;
+const pushTo = (target, message) => new Promise((resolve) => {
+  const id = ++pushSeq;
+  pushWaits.set(id, resolve);
+  post({ t: 'pushTo', id, target: String(target), message });
+});
 const AsyncFunction = (async () => {}).constructor;
 
 const report = createErrorReporter((e) => post({ t: 'error', ...e }));
@@ -61,6 +68,7 @@ parentPort.on('message', (msg) => {
       break;
     case 'leave': call('leave', msg.endpoint); break;
     case 'eval': runEval(msg); break;
+    case 'pushTo.result': pushWaits.get(msg.id)?.(msg.result); pushWaits.delete(msg.id); break;
   }
 });
 
@@ -136,13 +144,14 @@ function makeCtx(inst, handoff, previous) {
     push: (endpoint, name, code) => post({ t: 'push', endpoint, name, code, by: inst.name }),
     code: (name, version) => readFileSync(join(codeDir, '..', 'endpoint', name, `${version}.mjs`), 'utf8'),
     notify: (title, data) => post({ t: 'notify', title: String(title), data, module: inst.name }),
+    pushTo,
     cleanup: (fn) => { inst.cleanups.push(fn); },
   };
 }
 
 async function runEval({ id, code }) {
   try {
-    const value = await new AsyncFunction('ctx', code)({ wisp, dir: dataDir, modules, endpoints, handlers });
+    const value = await new AsyncFunction('ctx', code)({ wisp, dir: dataDir, modules, endpoints, handlers, pushTo });
     post({ t: 'eval.result', id, ok: true, value: toWire(value) });
   } catch (err) {
     post({ t: 'eval.result', id, ok: false, error: describeError(err) });

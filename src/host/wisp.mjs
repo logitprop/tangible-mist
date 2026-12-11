@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { randomBytes, createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { describeError } from '../shared/errors.mjs';
+import { send as sendPush } from './webpush.mjs';
 
 const BACKBONE_SILENT_MS = 5000;
 const ENDPOINT_SILENT_MS = 8000;
@@ -18,21 +19,23 @@ const MAX_EVENTS_IN_MEMORY = 5000;
 export const NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 export class Wisp {
-  static create(root, id, { notify = null } = {}) {
+  static create(root, id, { notify = null } = {}, push = null) {
     const dir = join(root, id);
     mkdirSync(dir, { recursive: true });
     writeJson(join(dir, 'wisp.json'), { id, created: new Date().toISOString(), notify, delivered: 0, next: { endpoint: {}, backbone: {} } });
-    return new Wisp(root, id);
+    return new Wisp(root, id, push);
   }
 
-  constructor(root, id) {
+  constructor(root, id, push = null) {
     this.id = id;
+    this.webpush = push;
     this.dir = join(root, id);
     for (const d of ['endpoints', 'code/endpoint', 'code/backbone', 'data']) mkdirSync(join(this.dir, d), { recursive: true });
     this.meta = readJson(join(this.dir, 'wisp.json'));
     this.invites = readJson(join(this.dir, 'invites.json')) ?? {};
     this.sessions = readJson(join(this.dir, 'sessions.json')) ?? {};
     this.backbone = readJson(join(this.dir, 'backbone.json')) ?? { modules: [], status: {} };
+    this.subscriptions = readJson(join(this.dir, 'push.json')) ?? [];
     this.endpoints = new Map();
     for (const f of readdirSync(join(this.dir, 'endpoints'))) {
       if (!f.endsWith('.json')) continue;
@@ -63,8 +66,12 @@ export class Wisp {
     this.saveTimers.set(key, setTimeout(() => {
       this.saveTimers.delete(key);
       if (ep) return writeJson(join(this.dir, 'endpoints', `${ep.id}.json`), persistable(ep));
-      writeJson(join(this.dir, `${what}.json`), { wisp: this.meta, invites: this.invites, sessions: this.sessions, backbone: this.backbone }[what]);
+      writeJson(join(this.dir, `${what}.json`), this.saveable(what));
     }, 200));
+  }
+
+  saveable(what) {
+    return { wisp: this.meta, invites: this.invites, sessions: this.sessions, backbone: this.backbone, push: this.subscriptions }[what];
   }
 
   flush() {
@@ -74,7 +81,7 @@ export class Wisp {
         const ep = this.endpoints.get(key.slice(3));
         if (ep) writeJson(join(this.dir, 'endpoints', `${ep.id}.json`), persistable(ep));
       } else {
-        writeJson(join(this.dir, `${key}.json`), { wisp: this.meta, invites: this.invites, sessions: this.sessions, backbone: this.backbone }[key]);
+        writeJson(join(this.dir, `${key}.json`), this.saveable(key));
       }
     }
     this.saveTimers.clear();
@@ -215,7 +222,48 @@ export class Wisp {
         catch (err) { this.log('error', { source: 'backbone', phase: 'push', module: m.by, ...describeError(err) }); }
         break;
       case 'eval.result': this.settle(m); break;
+      case 'pushTo':
+        this.pushTo(m.target, m.message).then((result) => this.toBackbone({ t: 'pushTo.result', id: m.id, result }));
+        break;
     }
+  }
+
+  // ---- push: a backbone notifies people whose tabs are closed
+
+  subscribe(ep, sub) {
+    let url;
+    try { url = new URL(sub?.endpoint); } catch { return; }
+    const allowed = this.webpush?.hosts.some((h) => url.hostname === h || url.hostname.endsWith(`.${h}`));
+    if (!allowed || (url.protocol !== 'https:' && !['127.0.0.1', 'localhost'].includes(url.hostname))) {
+      this.log('push.refused', { endpoint: ep.id, identity: ep.identity, detail: `push service not allowed: ${url.host}` }, { wake: false });
+      return;
+    }
+    if (typeof sub.keys?.p256dh !== 'string' || typeof sub.keys?.auth !== 'string') return;
+    this.subscriptions = this.subscriptions.filter((x) => x.endpoint !== sub.endpoint);
+    this.subscriptions.push({ endpoint: sub.endpoint, keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth }, identity: ep.identity, endpointId: ep.id, at: new Date().toISOString() });
+    this.save('push');
+  }
+
+  unsubscribe(endpoint) {
+    const before = this.subscriptions.length;
+    this.subscriptions = this.subscriptions.filter((x) => x.endpoint !== endpoint);
+    if (this.subscriptions.length !== before) this.save('push');
+  }
+
+  // target: a person's name, an endpoint id, or '*'. Resolves to counts, and the reasons of failures.
+  async pushTo(target, message) {
+    const subs = this.subscriptions.filter((x) => target === '*' || x.endpointId === target || x.identity?.name === target);
+    const result = { sent: 0, gone: 0, failed: [] };
+    if (!this.webpush) return { ...result, failed: ['push is not set up on this host'] };
+    const payload = { title: String(message?.title ?? ''), body: String(message?.body ?? ''), url: message?.url, tag: message?.tag };
+    await Promise.all(subs.map(async (sub) => {
+      const outcome = await sendPush(sub, payload, this.webpush.vapid, this.webpush.subject);
+      if (outcome === 'sent') result.sent++;
+      else if (outcome === 'gone') { result.gone++; this.unsubscribe(sub.endpoint); }
+      else result.failed.push(outcome);
+    }));
+    if (result.failed.length) this.log('push.failed', { detail: `${result.failed.length} of ${subs.length} to ${target}: ${result.failed[0]}` });
+    return result;
   }
 
   checkBeats() {
@@ -322,6 +370,7 @@ export class Wisp {
       t: 'welcome',
       endpoint: ep.id,
       identity: ep.identity,
+      push: this.webpush ? { key: this.webpush.vapid.publicKey } : null,
       modules: ep.modules.map((m) => ({ ...m, code: this.readCode('endpoint', m.name, m.version) })),
     });
     // A join is the backbone's to report, like a message: the host's own record never wakes
@@ -339,6 +388,8 @@ export class Wisp {
       case 'hb': break;
       case 'visibility': ep.hidden = Boolean(m.hidden); break;
       case 'frozen': ep.frozen = Boolean(m.frozen); break;
+      case 'push.subscribe': this.subscribe(ep, m.subscription); break;
+      case 'push.unsubscribe': this.unsubscribe(m.endpoint); break;
       case 'error': this.log('error', { ...m, endpoint: ep.id, identity: ep.identity }); break;
       case 'module.status': ep.status[m.name] = statusOf(m); this.save(null, ep); break;
       case 'msg': {
@@ -468,6 +519,7 @@ export class Wisp {
         frozen: Boolean(ep.frozen), asleep: Boolean(ep.asleep),
         lastSeen: ep.lastSeen, caps: ep.caps, modules: withStatus(ep.modules, ep.status),
       })),
+      push: Object.entries(Object.groupBy(this.subscriptions, (x) => x.identity?.name ?? x.endpointId)).map(([who, list]) => ({ who, subscriptions: list.length })),
       lastEvent: this.nextEventId - 1,
       delivered: this.meta.delivered,
     };
