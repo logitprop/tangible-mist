@@ -117,3 +117,16 @@ heartbeats and the host reports the silence.
 ## Development
 
 `pnpm test` runs the end-to-end suite in headless Chromium (Playwright).
+
+## Examples
+
+`examples/` holds the modules of a first session: a chat box (`endpoint-hello.mjs`), a
+backbone that forwards its messages to the agent and shares the hub's layout
+(`backbone-relay.mjs`), and a live diagram of the architecture whose dots are the real
+traffic (`endpoint-arch.mjs`).
+
+```sh
+mdui push demo backbone relay examples/backbone-relay.mjs
+mdui push demo <endpoint> arch examples/endpoint-arch.mjs
+mdui push demo <endpoint> hello examples/endpoint-hello.mjs
+```
