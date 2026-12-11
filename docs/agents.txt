@@ -43,6 +43,8 @@ COMMANDS
   mist ls <wisp>                                overview
   mist push <wisp> <target> <module> [file]     install or swap a module (stdin if no file)
   mist rm <wisp> <target> <module>              remove a module
+  mist forget <wisp> <endpoint>                drop an offline endpoint (a closed tab) the
+                                               wisp still remembers
   mist code <wisp> <target> <module> [--version <n>]
                                                print a module's code, any version
   mist eval <wisp> <target> [code]              run code once; `ctx` is in scope; return a
@@ -157,7 +159,8 @@ ERRORS AND HANGS
   throws is not rolled back; mist ls shows it FAILED. Fix forward, migrate, or push an
   older version: mist code <wisp> <target> <m> --version <n> | mist push <wisp> <target> <m>
 - A tab or backbone stuck in a loop cannot report itself; the host notices the missing
-  heartbeats (endpoint.unresponsive after 8 s, backbone.unresponsive after 5 s). The
+  heartbeats (endpoint.unresponsive after 8 s, or 3 min while the tab is hidden, since
+  browsers slow hidden tabs' timers; backbone.unresponsive after 5 s). The
   backbone can be restarted (mist restart <wisp> backbone); a stuck tab only by its person.
 
 

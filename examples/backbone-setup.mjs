@@ -1,9 +1,12 @@
 // Fills every new tab of a wisp at once, without waking the agent: it gets the newest
-// version of every module the wisp's tabs run, in the order of the most up-to-date tab.
+// version of every module the wisp's open tabs run (all tabs, if none is open), in the
+// order of the most up-to-date one.
 export default function mount(ctx) {
   ctx.onJoin((joined) => {
     if (!joined.isNew) return;
-    const others = ctx.endpoints().filter((e) => e.id !== joined.id && e.modules.length);
+    const filled = ctx.endpoints().filter((e) => e.id !== joined.id && e.modules.length);
+    // Tabs open now are the best guide; long-closed ones may run modules since removed.
+    const others = filled.some((e) => e.connected) ? filled.filter((e) => e.connected) : filled;
     if (!others.length) return;
     const newest = new Map();
     for (const e of others) for (const m of e.modules) newest.set(m.name, Math.max(newest.get(m.name) ?? 0, m.version));

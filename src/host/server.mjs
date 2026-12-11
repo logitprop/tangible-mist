@@ -144,6 +144,7 @@ export function startServer() {
     }
     const target = p[2];
     if (!target) throw httpError(404, 'unknown API path');
+    if (p.length === 3 && m === 'DELETE') { wisp.forget(target); return send(res, 200, { forgotten: target }); }
     const kind = target === 'backbone' ? 'backbone' : 'endpoint';
     if (p[3] === 'modules' && p[4]) {
       if (m === 'PUT') return send(res, 200, wisp.push(target, p[4], await text(req)));

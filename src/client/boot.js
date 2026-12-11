@@ -43,7 +43,7 @@ function connect() {
   url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
   chrome.status('connecting');
   ws = new WebSocket(url);
-  ws.onopen = () => ws.send(JSON.stringify({ t: 'hello', endpoint, caps: caps() }));
+  ws.onopen = () => ws.send(JSON.stringify({ t: 'hello', endpoint, caps: caps(), hidden: document.hidden }));
   ws.onmessage = (ev) => {
     let msg;
     try { msg = JSON.parse(ev.data); } catch (err) { reportError(err, { phase: 'framework' }); return; }
@@ -262,5 +262,9 @@ function makeChrome() {
 setInterval(() => {
   if (ws?.readyState === WebSocket.OPEN && welcomed) ws.send('{"t":"hb"}');
 }, 2000);
+
+// Browsers slow the timers of hidden tabs (to about once a minute after a while), so the
+// heartbeat gaps of a hidden tab say nothing about whether it hangs. The host is told.
+document.addEventListener('visibilitychange', () => send({ t: 'visibility', hidden: document.hidden }));
 
 connect();

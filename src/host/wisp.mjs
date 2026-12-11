@@ -1,7 +1,7 @@
 // A wisp: one backbone (a worker running agent code) plus any number of endpoints
 // (browser tabs running agent code), an event log, and the capabilities to join it.
 import { Worker } from 'node:worker_threads';
-import { mkdirSync, readFileSync, writeFileSync, renameSync, appendFileSync, existsSync, readdirSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, renameSync, appendFileSync, existsSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes, createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -9,6 +9,7 @@ import { describeError } from '../shared/errors.mjs';
 
 const BACKBONE_SILENT_MS = 5000;
 const ENDPOINT_SILENT_MS = 8000;
+const HIDDEN_SILENT_MS = 180000;
 const NOTIFY_QUIET_MS = 1500;
 const NOTIFY_MAX_WAIT_MS = 8000;
 const EVAL_TIMEOUT_MS = 10000;
@@ -222,7 +223,7 @@ export class Wisp {
       this.log('backbone.unresponsive', { detail: `no heartbeat for ${Math.round((now - this.backboneBeat) / 1000)}s` });
     }
     for (const ep of this.endpoints.values()) {
-      if (ep.socket && !ep.silent && now - ep.lastBeat > ENDPOINT_SILENT_MS) {
+      if (ep.socket && !ep.silent && now - ep.lastBeat > (ep.hidden ? HIDDEN_SILENT_MS : ENDPOINT_SILENT_MS)) {
         ep.silent = true;
         this.log('endpoint.unresponsive', { endpoint: ep.id, identity: ep.identity, detail: `connected but no heartbeat for ${Math.round((now - ep.lastBeat) / 1000)}s` });
       }
@@ -278,6 +279,7 @@ export class Wisp {
       this.endpoints.set(ep.id, ep);
     }
     ep.socket = ws;
+    ep.hidden = Boolean(hello.hidden);
     ep.caps = hello.caps ?? {};
     ep.lastBeat = Date.now();
     ep.silent = false;
@@ -298,6 +300,7 @@ export class Wisp {
   fromEndpoint(ep, m) {
     switch (m.t) {
       case 'hb': break;
+      case 'visibility': ep.hidden = Boolean(m.hidden); break;
       case 'error': this.log('error', { ...m, endpoint: ep.id, identity: ep.identity }); break;
       case 'module.status': ep.status[m.name] = statusOf(m); this.save(null, ep); break;
       case 'msg': {
@@ -364,6 +367,18 @@ export class Wisp {
     this.log('code.removed', { target, module: name }, { wake: false });
   }
 
+  forget(id) {
+    const ep = this.endpoints.get(id);
+    if (!ep) throw httpError(404, `no endpoint ${id} in wisp ${this.id}`);
+    if (ep.socket) throw httpError(409, `endpoint ${id} is connected; only an offline endpoint can be forgotten`);
+    this.endpoints.delete(id);
+    clearTimeout(this.saveTimers.get(`ep:${id}`));
+    this.saveTimers.delete(`ep:${id}`);
+    rmSync(join(this.dir, 'endpoints', `${id}.json`), { force: true });
+    this.toBackbone({ t: 'endpoints', endpoints: this.endpointList() });
+    this.log('endpoint.forgotten', { endpoint: id, identity: ep.identity }, { wake: false });
+  }
+
   readCode(kind, name, version) {
     return readFileSync(join(this.dir, 'code', kind, name, `${version}.mjs`), 'utf8');
   }
@@ -411,7 +426,7 @@ export class Wisp {
       notify: this.meta.notify,
       backbone: { running: Boolean(this.worker), responsive: !this.backboneSilent, modules: withStatus(this.backbone.modules, this.backbone.status) },
       endpoints: [...this.endpoints.values()].map((ep) => ({
-        id: ep.id, identity: ep.identity, connected: Boolean(ep.socket), responsive: !ep.silent,
+        id: ep.id, identity: ep.identity, connected: Boolean(ep.socket), responsive: !ep.silent, hidden: Boolean(ep.hidden),
         lastSeen: ep.lastSeen, caps: ep.caps, modules: withStatus(ep.modules, ep.status),
       })),
       lastEvent: this.nextEventId - 1,
@@ -480,7 +495,7 @@ function groupKey(e) {
 }
 
 function persistable(ep) {
-  const { socket, lastBeat, silent, ...rest } = ep;
+  const { socket, lastBeat, silent, hidden, ...rest } = ep;
   return rest;
 }
 

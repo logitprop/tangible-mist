@@ -214,6 +214,28 @@ test('the loop: join, push, swap, message, errors, reload, hangs', async (t) => 
     await p2.close();
   });
 
+  await t.test('an offline endpoint can be forgotten, a connected one cannot', async () => {
+    const gone = (await api('GET', '/api/wisps/demo')).endpoints.find((e) => e.identity?.name === 'Second');
+    assert.equal(gone.connected, false);
+    await api('DELETE', `/api/wisps/demo/${gone.id}`);
+    assert.ok(!(await api('GET', '/api/wisps/demo')).endpoints.some((e) => e.id === gone.id));
+    await assert.rejects(api('DELETE', `/api/wisps/demo/${ep}`), /409/);
+  });
+
+  await t.test('a hidden tab is not reported for slow heartbeats', async () => {
+    const { page: hidden } = await join_('Hidden');
+    const id = (await event((e) => e.type === 'endpoint.new' && e.identity?.name === 'Hidden', 'hidden joined')).endpoint;
+    await hidden.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await new Promise((r) => setTimeout(r, 300));
+    hidden.evaluate(() => { while (true); }).catch(() => {});
+    await new Promise((r) => setTimeout(r, 10000));
+    assert.ok(!(await events()).some((e) => e.type === 'endpoint.unresponsive' && e.endpoint === id));
+    await hidden.close({ runBeforeUnload: false });
+  });
+
   await t.test('a socket from another origin is refused even with the cookie', async () => {
     const [c] = await page.context().cookies();
     const code = await new Promise((resolve) => {
