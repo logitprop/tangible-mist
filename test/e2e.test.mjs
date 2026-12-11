@@ -124,6 +124,38 @@ test('the loop: join, push, swap, message, errors, reload, hangs', async (t) => 
     await until('new label', async () => (await page.locator('#counter').textContent()) === 'Clicks: 2');
   });
 
+  await t.test('what a cleanup returns reaches the next version, live and as is', async () => {
+    await push(ep, 'relay-test', `export default (ctx) => {
+      const el = document.createElement('p'); el.id = 'kept'; el.textContent = 'v1'; ctx.root.append(el);
+      const live = { hello: () => 'from v1' };
+      return () => ({ el, live });
+    }`);
+    await page.locator('#kept').waitFor();
+    await push(ep, 'relay-test', `export default (ctx) => {
+      const { el, live } = ctx.handoff;
+      el.textContent = 'v2 got ' + live.hello() + ' after v' + ctx.module.previous;
+      ctx.root.append(el);
+    }`);
+    await until('handoff', async () => (await page.locator('#kept').textContent().catch(() => '')) === 'v2 got from v1 after v1');
+    assert.equal(await page.locator('#kept').count(), 1);
+    await api('DELETE', `/api/hubs/demo/${ep}/modules/relay-test`);
+  });
+
+  await t.test('backbone modules hand off too', async () => {
+    const code = `export default (ctx) => {
+      const n = (ctx.handoff?.n ?? 0) + 1;
+      globalThis.handed = { n, previous: ctx.module.previous };
+      return () => ({ n });
+    }`;
+    await push('backbone', 'tally', code);
+    await push('backbone', 'tally', code);
+    await until('backbone handoff', async () => {
+      const r = await api('POST', '/api/hubs/demo/backbone/eval', 'return globalThis.handed');
+      return r.value?.n === 2 && r.value.previous === 1;
+    });
+    await api('DELETE', '/api/hubs/demo/backbone/modules/tally');
+  });
+
   await t.test('a failing mount shows a placeholder and is reported with its module', async () => {
     await push(ep, 'broken', `export default () => { null.boom; }`);
     await page.getByText('broken@1 failed').waitFor();

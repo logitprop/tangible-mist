@@ -76,13 +76,13 @@ async function install(name, version) {
     return;
   }
   const prev = modules.get(name);
-  if (prev) teardown(prev);
-  const inst = { name, version, cleanups: [] };
+  const handoff = prev ? teardown(prev) : undefined;
+  const inst = { name, version, cleanups: [], main: null };
   modules.set(name, inst);
   const mount = typeof mod.default === 'function' ? mod.default : mod.mount;
   try {
-    const cleanup = await mount?.(makeCtx(inst));
-    if (typeof cleanup === 'function') inst.cleanups.push(cleanup);
+    const cleanup = await mount?.(makeCtx(inst, handoff, prev?.version ?? null));
+    if (typeof cleanup === 'function') inst.main = cleanup;
     post({ t: 'module.status', name, version, ok: true });
   } catch (err) {
     reportError(err, { module: name, version, phase: 'mount' });
@@ -97,13 +97,20 @@ function remove(name) {
   modules.delete(name);
 }
 
+// Returns what the module's own cleanup returned: the handoff to its next version.
 function teardown(inst) {
+  let handoff;
+  if (inst.main) {
+    try { handoff = inst.main(); } catch (err) { reportError(err, { module: inst.name, version: inst.version, phase: 'unmount' }); }
+    inst.main = null;
+  }
   for (const fn of inst.cleanups.splice(0).reverse()) {
     try { fn(); } catch (err) { reportError(err, { module: inst.name, version: inst.version, phase: 'unmount' }); }
   }
+  return handoff;
 }
 
-function makeCtx(inst) {
+function makeCtx(inst, handoff, previous) {
   const on = (kind) => (fn) => {
     const h = { fn, inst };
     handlers[kind].add(h);
@@ -114,7 +121,8 @@ function makeCtx(inst) {
   return {
     hub,
     dir: dataDir,
-    module: { name: inst.name, version: inst.version },
+    handoff,
+    module: { name: inst.name, version: inst.version, previous },
     endpoints: () => endpoints,
     onMessage: on('message'),
     onJoin: on('join'),

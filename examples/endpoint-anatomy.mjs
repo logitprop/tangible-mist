@@ -59,9 +59,9 @@ export default function mount(ctx) {
   const steps = [
     ['The agent pushes a new version', `the host stores ${demo}'s code as the next version and sends it down the socket`, [chips.socket]],
     ['The loader imports it', 'from a blob: URL. If that fails, the old version keeps running, and the error is reported', [chips.loader, moduleMap]],
-    ['The old version is cleaned up', 'its returned cleanup runs, and every listener, handler and watcher it got through ctx is dropped', [slots[demo]], RED],
+    ['The old version is cleaned up', 'its cleanup runs, and what that returns is kept for the successor; everything it got through ctx is dropped', [slots[demo]], RED],
     ['Its root element is replaced', 'by a fresh, empty one in the same spot: the old DOM goes', [slots[demo]], RED, '5 4'],
-    ['The new mount(ctx) runs', 'and builds into that root. If it throws: an error box in that spot, the error reported, no rollback', [slots[demo]], BLUE],
+    ['The new mount(ctx) runs', 'with ctx.handoff, building into that root. If it throws: an error box in that spot, the error reported, no rollback', [slots[demo]], BLUE],
     ['The tab reports back', `"running ${demo}@next" (or the failure) to the host, where the agent can read it`, [chips.socket]],
   ];
   const stepEls = steps.map(([title, detail], i) => {
@@ -86,11 +86,11 @@ export default function mount(ctx) {
     T(svg, x + 14, 454, title, { 'font-weight': 600, 'font-size': 13 });
     lines(svg, x + 14, 476, items, { fill: '#333' });
   };
-  panel(20, 300, 'Lost in a swap', [
+  panel(20, 300, 'Lost in a swap, unless handed off', [
     "the old version's module-scope variables",
     'its DOM (the root is replaced)',
     'listeners, handlers and watchers it',
-    'registered through ctx',
+    'registered through ctx (always)',
   ], '#fdecea', RED);
   panel(340, 300, 'Kept', [
     'every other module, untouched',
@@ -98,13 +98,13 @@ export default function mount(ctx) {
     "the socket and the tab's identity",
     'never freed: the old code in the module map',
   ], '#e6f4ea', '#1e9e5a');
-  panel(660, 320, 'Open: a handoff from old to new?', [
-    'The old version could pass data to its',
-    "successor, like Vite's import.meta.hot.data.",
-    'Without it, a module keeps data across',
-    'its own swap only by parking it outside',
-    'itself: a global, storage, another module.',
-  ], '#fff8e6', '#c99a2e', true);
+  panel(660, 320, 'Handed off', [
+    "Whatever the old version's cleanup returns,",
+    'its successor gets as ctx.handoff: in',
+    'memory, as is (DOM nodes, sockets, an',
+    'AudioContext). ctx.module.previous says',
+    'which version it replaces.',
+  ], '#fff8e6', '#c99a2e');
 
   const all = [...Object.values(chips), ...Object.values(slots), globals, storage, moduleMap];
   const base = new Map(all.map((el) => [el, { stroke: el.getAttribute('stroke'), sw: el.getAttribute('stroke-width') ?? '1', dash: el.getAttribute('stroke-dasharray') }]));

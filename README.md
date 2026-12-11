@@ -67,15 +67,29 @@ export default function mount(ctx) {
 }
 ```
 
-Endpoint `ctx`: `root`, `send(data)` (to the backbone), `on(fn)` (from the backbone),
-`listen(target, type, fn)`, `cleanup(fn)`, `module`, `endpoint` (`id`, `identity`,
-`caps`). Everything registered through `ctx` is released on swap.
+Endpoint `ctx`: `root`, `handoff`, `send(data)` (to the backbone), `on(fn)` (from the
+backbone), `listen(target, type, fn)`, `cleanup(fn)`, `module` (`name`, `version`,
+`previous`), `endpoint` (`id`, `identity`, `caps`). Everything registered through `ctx` is
+released on swap.
 
-A swap loses the old version's module-scope variables and its DOM, and keeps everything
-outside the module: other modules, globals, storage, the socket. So data that should
-survive a swap lives outside the module that is swapped. `examples/endpoint-store.mjs`
-is one way: a reactive JSON store on `globalThis`, kept in `sessionStorage` so a reload
-gets it back.
+A swap keeps everything outside the module: other modules, globals, storage, the socket.
+What the old version holds itself passes to the new one only if it hands it over: the
+cleanup that `mount` returned may return a value, and the next version gets it as
+`ctx.handoff`, in memory and as is (a DOM node, a socket, an AudioContext).
+`ctx.module.previous` says which version it replaces, so it can migrate what it was
+handed. A fresh mount (first push, reload, new tab) gets `undefined`.
+
+```js
+export default function mount(ctx) {
+  const el = ctx.handoff?.el ?? document.createElement('canvas');
+  ctx.root.append(el);
+  return () => ({ el });                       // the next version keeps drawing on it
+}
+```
+
+Data that should outlive a reload lives outside modules altogether.
+`examples/endpoint-store.mjs` is one way: a reactive JSON store on `globalThis`, kept in
+`sessionStorage`.
 
 ```js
 // backbone module
@@ -88,7 +102,7 @@ export default function mount(ctx) {
 Backbone `ctx`: `onMessage(fn(data, from))`, `onJoin`, `onLeave`,
 `send(endpointId, data)`, `broadcast(data)`, `push(endpointId, name, code)`,
 `code(name, version)`, `endpoints()`, `notify(title, data)` (wakes the agent),
-`dir` (a directory for the hub's own files), `cleanup`. With no `onMessage` handler
+`dir` (a directory for the hub's own files), `handoff`, `module`, `cleanup`. With no `onMessage` handler
 installed, endpoint messages go to the agent as they are.
 
 Modules have full rights in their page or worker, deliberately. They can import from

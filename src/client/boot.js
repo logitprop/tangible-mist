@@ -108,7 +108,7 @@ async function install(name, version, code) {
     if (!prev) {
       const root = newRoot(name);
       app.append(root);
-      modules.set(name, { name, version: null, root, cleanups: [] });
+      modules.set(name, { name, version: null, root, cleanups: [], main: null });
       showFailure(root, `${name}@${version}`, err);
     }
     chrome.empty(false);
@@ -116,19 +116,20 @@ async function install(name, version, code) {
   }
   const prev = modules.get(name);
   const root = newRoot(name);
+  let handoff;
   if (prev) {
-    teardown(prev);
+    handoff = teardown(prev);
     prev.root.replaceWith(root);
   } else {
     app.append(root);
   }
-  const inst = { name, version, root, cleanups: [] };
+  const inst = { name, version, root, cleanups: [], main: null };
   modules.set(name, inst);
   chrome.empty(false);
   const mount = typeof mod.default === 'function' ? mod.default : mod.mount;
   try {
-    const cleanup = await mount?.(makeCtx(inst));
-    if (typeof cleanup === 'function') inst.cleanups.push(cleanup);
+    const cleanup = await mount?.(makeCtx(inst, handoff, prev?.version ?? null));
+    if (typeof cleanup === 'function') inst.main = cleanup;
     send({ t: 'module.status', name, version, ok: true });
   } catch (err) {
     reportError(err, { module: name, version, phase: 'mount' });
@@ -146,10 +147,17 @@ function remove(name) {
   chrome.empty(modules.size === 0);
 }
 
+// Returns what the module's own cleanup returned: the handoff to its next version.
 function teardown(inst) {
+  let handoff;
+  if (inst.main) {
+    try { handoff = inst.main(); } catch (err) { reportError(err, { module: inst.name, version: inst.version, phase: 'unmount' }); }
+    inst.main = null;
+  }
   for (const fn of inst.cleanups.splice(0).reverse()) {
     try { fn(); } catch (err) { reportError(err, { module: inst.name, version: inst.version, phase: 'unmount' }); }
   }
+  return handoff;
 }
 
 function newRoot(name) {
@@ -158,10 +166,11 @@ function newRoot(name) {
   return root;
 }
 
-function makeCtx(inst) {
+function makeCtx(inst, handoff, previous) {
   return {
     root: inst.root,
-    module: { name: inst.name, version: inst.version },
+    handoff,
+    module: { name: inst.name, version: inst.version, previous },
     endpoint: { id: endpoint, identity, caps: caps() },
     send: (data) => send({ t: 'msg', module: inst.name, data }),
     on(fn) {
