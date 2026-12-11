@@ -167,6 +167,7 @@ that use it:
 
 ```sh
 mist push demo backbone relay examples/backbone-relay.mjs     # forwards chat, shares the wisp's layout
+mist push demo backbone setup examples/backbone-setup.mjs     # fills every new tab at once, without the agent
 mist push demo <endpoint> store examples/endpoint-store.mjs
 mist push demo <endpoint> arch examples/endpoint-arch.mjs     # live diagram; the dots are real traffic
 mist push demo <endpoint> anatomy examples/endpoint-anatomy.mjs   # what a swap does, step by step
