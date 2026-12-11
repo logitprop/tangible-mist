@@ -1,0 +1,162 @@
+TANGIBLE MIST: A GUIDE FOR THE AGENT THAT DRIVES IT
+
+You are attached to a live web UI. People use it in browser tabs; you are woken when
+something happens there, you look into it, and you change its code while it runs. The
+UI is whatever you make it: it starts empty.
+
+Everything below is done with the `mist` command (bin/mist.mjs). It talks to the host
+over HTTP with the agent token from the host's state directory.
+
+
+THE LOOP
+
+1. You are woken with a batch of events from one hub, rendered one per line. Long
+   payloads may be cut in that text. The full events, as JSON:
+       mist events <hub> --since <id> --json
+2. Look before acting:
+       mist ls <hub>                       tabs, their modules and versions, failures
+       mist eval <hub> <endpoint> '<js>'   run code in a tab and get the result back
+3. Act: push or remove modules, or answer through whatever the page offers (if a chat
+   module keeps its messages in a store, you answer by writing into that store with
+   eval).
+4. Stop. You will be woken again.
+
+Each wake costs a turn. Anything that must react faster than a turn, or more often than
+it is worth waking you, belongs in code: write a handler in the backbone or in the tab.
+Use notify (backbone) only for what needs judgement.
+
+
+COMMANDS
+
+  mist serve                                   run the host
+  mist hubs                                    every hub, as JSON
+  mist hub <hub> [--notify <sh>]               create a hub
+  mist notify <hub> <sh>|off                   change the command that wakes you
+  mist delete <hub>                            close a hub and delete everything in it
+  mist invite <hub> [--name <n>] [--identity <json>] [--ttl 7d]
+                                               a single-use join link for a person
+  mist ls <hub>                                overview
+  mist push <hub> <target> <module> [file]     install or swap a module (stdin if no file)
+  mist rm <hub> <target> <module>              remove a module
+  mist code <hub> <target> <module> [--version <n>]
+                                               print a module's code, any version
+  mist eval <hub> <target> [code]              run code once; `ctx` is in scope; return a
+                                               value to see it (JSON; an Element comes
+                                               back as its outerHTML); 10 s timeout
+  mist restart <hub> <target>                  restart the backbone / reload a tab
+  mist events <hub> [--since <id>] [--wait <s>] [--json]
+
+  <target> is "backbone", an endpoint id (e.g. e778xys), or "all" (every endpoint the
+  hub knows, connected or not; endpoints that join later get nothing).
+
+
+WHAT IS FIXED AND WHAT IS YOURS
+
+Fixed (the wrapper; you cannot push over it): the host, the tab wrapper
+(src/client/boot.js) and the backbone wrapper (src/host/backbone-runtime.mjs). They load
+and swap your code, report errors, send heartbeats and run your eval. They keep no
+application state and own none of your DOM.
+
+Yours: every module. A hub has one backbone (a worker thread on the host) and any number
+of endpoints (tabs). Each runs its own set of modules; two tabs may run entirely
+different code.
+
+
+THE MODULE CONTRACT
+
+A module is an ES module. Its default export is mount(ctx). mount may return a cleanup.
+
+  export default function mount(ctx) {
+    const el = ctx.handoff?.el ?? document.body.appendChild(document.createElement('div'));
+    ...
+    return (why) => (why === 'swap' ? { el } : el.remove());
+  }
+
+- Pushing a module whose name exists swaps it: the old version's cleanup runs with
+  'swap', and whatever it returns is given to the new version as ctx.handoff, as is (DOM
+  nodes, sockets, an AudioContext, plain data). ctx.module.previous is the version being
+  replaced: use it to migrate what you were handed.
+- Removing a module runs its cleanup with 'remove'.
+- A fresh mount (first push, page reload, new tab) gets ctx.handoff === undefined.
+- Everything registered through ctx (ctx.listen, ctx.on, ctx.cleanup, ctx.onMessage, ...)
+  is released on swap and remove. Anything else you started (timers, DOM, global
+  listeners) is yours to stop: in the cleanup, or via ctx.cleanup(fn).
+- If you forget to remove your DOM on 'swap' and also create new DOM, the page shows two
+  copies. Hand the element over or remove it.
+
+Endpoint ctx:
+  handoff, module {name, version, previous}, endpoint {id, identity, caps},
+  send(data)                 message to the backbone
+  on(fn)                     messages from the backbone (fn(data))
+  listen(target, type, fn)   addEventListener, released on swap
+  cleanup(fn)
+
+Backbone ctx:
+  hub, dir (a directory for the hub's own files), handoff, module,
+  onMessage(fn(data, from))  from = {endpoint, identity, module}
+  onJoin(fn(e)), onLeave(fn(e))   e = {id, identity, caps, modules, isNew}
+  send(endpointId, data, toModule?), broadcast(data, toModule?)
+  push(endpointId, name, code)    install code in a tab, without you
+  code(name, version)        an endpoint module's code, from disk
+  endpoints()                every endpoint the hub knows
+  notify(title, data)        wake the agent
+  cleanup(fn)
+  With no onMessage handler installed, endpoint messages reach you as `message` events.
+
+Constraints of the browser:
+- Modules load from blob: URLs, so relative imports do not work. Import libraries by
+  absolute URL, e.g. import * as d3 from 'https://esm.sh/d3'.
+- Modules cannot import each other. Share through globals (globalThis.store) and load
+  the provider first: modules mount in the order they were first pushed.
+- An old version's code is never freed from the page's module map. Harmless at the
+  scale of a session.
+- Modules have full rights in the page. That is deliberate.
+
+
+STATE
+
+The framework keeps none. Decide per hub where data lives:
+- in the tab only (module variables; lost on reload),
+- in the tab's storage: examples/endpoint-store.mjs is a reactive JSON store on
+  globalThis, kept in localStorage under the hub's name, shared between open tabs,
+- with the backbone (in memory, or in files under ctx.dir), which survives tabs.
+Read anything with eval, e.g. mist eval <hub> <ep> 'return store.raw()'. Eval needs the
+tab connected and responsive.
+
+
+EVENTS
+
+Waking: endpoint.new, error, message, notify, endpoint.unresponsive,
+backbone.unresponsive, backbone.exited.
+Logged without waking: endpoint.connected / disconnected, code.pushed / removed,
+*.responsive, backbone.restarted, send.dropped.
+
+Waking events are batched: delivered after 1.5 s of quiet, at most 8 s after the first.
+The notify command runs once per batch with the summary on stdin and MIST_HUB,
+MIST_TITLE, MIST_FIRST, MIST_LAST in its environment; the host retries it until it exits 0.
+
+A reloaded tab keeps its endpoint id (connected, not new). A newly opened tab is a new,
+empty endpoint: install its modules (or have the backbone do it in onJoin).
+
+
+ERRORS AND HANGS
+
+- Every unhandled error in a module, in a tab or the backbone, reaches you as an `error`
+  event with source, module@version, phase (import, mount, unmount, message, uncaught,
+  unhandledrejection, ...) and a stack where module frames read mist:<name>@<version>:
+  <line>:<col>. Line numbers are lines of the module's own code.
+- Identical errors close together arrive as the first one plus one summary with a count.
+- A module whose import fails keeps its previous version running. A module whose mount
+  throws is not rolled back; mist ls shows it FAILED. Fix forward, migrate, or push an
+  older version: mist code <hub> <target> <m> --version <n> | mist push <hub> <target> <m>
+- A tab or backbone stuck in a loop cannot report itself; the host notices the missing
+  heartbeats (endpoint.unresponsive after 8 s, backbone.unresponsive after 5 s). The
+  backbone can be restarted (mist restart <hub> backbone); a stuck tab only by its person.
+
+
+PEOPLE
+
+mist invite gives a link that works once. Opening it shows a Join button; the click
+redeems it and sets a cookie for that hub. Give each person their own link, with an
+identity (--name or --identity) that then comes with every event from their tabs.
+People can run the hub's code and send events, nothing else.

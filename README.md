@@ -8,6 +8,9 @@ reshapes itself into whatever is needed.
 The agent lives outside, in whatever harness it runs in. All it needs is a way to be
 woken by an inbound event and a shell to run `mist`.
 
+- **[How it works](docs/how-it-works.md)**: the same, in pictures.
+- **[agents.txt](docs/agents.txt)**: plain-text guide for the agent that drives it.
+
 ## Shape
 
 ```
