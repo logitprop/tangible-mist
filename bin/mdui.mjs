@@ -1,0 +1,179 @@
+#!/usr/bin/env node
+// The agent's hands: a thin client for the host's /api.
+import { readFileSync } from 'node:fs';
+import { config, agentToken } from '../src/host/config.mjs';
+import { formatEvent } from '../src/host/format.mjs';
+
+const USAGE = `mdui — drive a live UI from an agent
+
+  mdui serve                                 run the host
+  mdui hubs                                  list hubs
+  mdui hub <hub> [--notify <sh>]             create a hub; <sh> is run with each batch of events on stdin
+  mdui notify <hub> <sh>|off                 change how the agent is woken
+  mdui invite <hub> [--name <n>] [--identity <json>] [--ttl <s|m|h|d>]
+                                             single-use join link
+  mdui ls <hub>                              backbone and endpoints, with module versions and status
+  mdui push <hub> <target> <module> [file]   install or hot-swap a module (code from file or stdin)
+  mdui rm <hub> <target> <module>            unmount and remove a module
+  mdui code <hub> <target> <module> [--version <n>]
+                                             print a module's code (any earlier version too)
+  mdui state <hub> <target> [<path> <json>]  read state, or set the value at <path> ('.' = all)
+  mdui eval <hub> <target> [code]            run code there once (ctx in scope), print the result
+  mdui restart <hub> <target>                restart the backbone, or reload an endpoint
+  mdui events <hub> [--since <id>] [--wait <s>] [--json]
+
+  <target> is "backbone", an endpoint id, or "all" (every endpoint the hub knows).
+  Environment: MDUI_URL (default ${config.apiUrl}), MDUI_STATE (default ${config.stateDir})`;
+
+const [cmd, ...rest] = process.argv.slice(2);
+const { args, flags } = parse(rest);
+
+try {
+  await main();
+} catch (err) {
+  console.error(`mdui: ${err.message}`);
+  process.exit(1);
+}
+
+async function main() {
+  switch (cmd) {
+    case 'serve': {
+      const { startServer } = await import('../src/host/server.mjs');
+      startServer();
+      return;
+    }
+    case 'hubs': return print(await call('GET', '/api/hubs'));
+    case 'hub': return print(await call('POST', '/api/hubs', { id: need(0, 'hub'), notify: flags.notify ?? null }));
+    case 'notify': {
+      const v = need(1, 'command or off');
+      return print(await call('PATCH', `/api/hubs/${enc(need(0, 'hub'))}`, { notify: v === 'off' ? null : v }));
+    }
+    case 'invite': {
+      const identity = flags.identity ? JSON.parse(flags.identity) : flags.name ? { name: flags.name } : null;
+      const r = await call('POST', `/api/hubs/${enc(need(0, 'hub'))}/invites`, { identity, ttlSeconds: seconds(flags.ttl ?? '7d') });
+      console.log(r.url);
+      return;
+    }
+    case 'ls': return printOverview(await call('GET', `/api/hubs/${enc(need(0, 'hub'))}`));
+    case 'push': {
+      const code = args[3] && args[3] !== '-' ? readFileSync(args[3], 'utf8') : readFileSync(0, 'utf8');
+      return print(await call('PUT', `${base()}/modules/${enc(need(2, 'module'))}`, code));
+    }
+    case 'rm': return print(await call('DELETE', `${base()}/modules/${enc(need(2, 'module'))}`));
+    case 'code': {
+      const q = flags.version ? `?version=${enc(flags.version)}` : '';
+      process.stdout.write(await call('GET', `${base()}/modules/${enc(need(2, 'module'))}${q}`, undefined, { raw: true }));
+      return;
+    }
+    case 'state': {
+      if (args.length >= 4) return print(await call('POST', `${base()}/state`, { path: args[2], value: JSON.parse(args[3]) }));
+      const r = await call('GET', `${base()}/state`);
+      if (args[2]) {
+        let v = r.state;
+        for (const k of args[2].split(/[./]/).filter(Boolean)) v = v?.[k];
+        return print(v);
+      }
+      return print(r);
+    }
+    case 'eval': {
+      const code = args[2] && args[2] !== '-' ? args[2] : readFileSync(0, 'utf8');
+      const r = await call('POST', `${base()}/eval`, code);
+      if (!r.ok) {
+        console.error(`${r.error.name}: ${r.error.message}${r.error.stack ? `\n${r.error.stack}` : ''}`);
+        process.exit(1);
+      }
+      return print(r.value);
+    }
+    case 'restart': return print(await call('POST', `${base()}/restart`));
+    case 'events': {
+      const q = new URLSearchParams();
+      if (flags.since !== undefined) q.set('since', flags.since);
+      if (flags.wait !== undefined) q.set('wait', flags.wait);
+      const evs = await call('GET', `/api/hubs/${enc(need(0, 'hub'))}/events?${q}`);
+      if (flags.json) return print(evs);
+      for (const e of evs) console.log(formatEvent(e, { stackLines: 8 }));
+      return;
+    }
+    case undefined:
+    case 'help':
+    case '--help':
+    case '-h':
+      console.log(USAGE);
+      return;
+    default:
+      throw new Error(`unknown command ${cmd}\n\n${USAGE}`);
+  }
+}
+
+function base() {
+  return `/api/hubs/${enc(need(0, 'hub'))}/${enc(need(1, 'target'))}`;
+}
+
+async function call(method, path, body, { raw = false } = {}) {
+  const headers = { authorization: `Bearer ${agentToken()}` };
+  if (body !== undefined && typeof body !== 'string') headers['content-type'] = 'application/json';
+  let res;
+  try {
+    res = await fetch(config.apiUrl + path, {
+      method, headers, body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
+    });
+  } catch (err) {
+    throw new Error(`host not reachable at ${config.apiUrl} (${err.cause?.code ?? err.message}); start it with: mdui serve`);
+  }
+  const t = await res.text();
+  if (!res.ok) {
+    let msg = t;
+    try { msg = JSON.parse(t).error; } catch {}
+    throw new Error(`${res.status} ${msg}`);
+  }
+  return raw ? t : JSON.parse(t);
+}
+
+function printOverview(h) {
+  const mods = (ms) => ms.length
+    ? ms.map((m) => `${m.name}@${m.version}${m.status && !m.status.ok ? ` FAILED(${m.status.phase})` : m.status ? '' : ' (not loaded yet)'}`).join(' ')
+    : '(none)';
+  console.log(`hub ${h.id} · events up to #${h.lastEvent}, delivered to agent up to #${h.delivered} · notify: ${h.notify ?? 'off'}`);
+  console.log(`backbone  ${h.backbone.running ? (h.backbone.responsive ? 'running' : 'UNRESPONSIVE') : 'NOT RUNNING'} · ${mods(h.backbone.modules)}`);
+  for (const e of h.endpoints) {
+    const state = e.connected ? (e.responsive ? 'connected' : 'UNRESPONSIVE') : `offline since ${e.lastSeen ?? '?'}`;
+    const who = e.identity ? ` ${JSON.stringify(e.identity)}` : '';
+    const vp = e.caps?.viewport ? ` ${e.caps.viewport.w}x${e.caps.viewport.h}${e.caps.touch ? ' touch' : ''}` : '';
+    console.log(`${e.id}${who} ${state}${vp} · ${mods(e.modules)}`);
+  }
+}
+
+function print(v) {
+  console.log(typeof v === 'string' ? v : JSON.stringify(v, null, 2));
+}
+
+function need(i, what) {
+  if (args[i] === undefined) throw new Error(`missing <${what}>\n\n${USAGE}`);
+  return args[i];
+}
+
+function enc(s) {
+  return encodeURIComponent(s);
+}
+
+function seconds(s) {
+  const m = /^(\d+)([smhd]?)$/.exec(s);
+  if (!m) throw new Error(`bad duration ${s}`);
+  return Number(m[1]) * { '': 1, s: 1, m: 60, h: 3600, d: 86400 }[m[2]];
+}
+
+function parse(argv) {
+  const args = [];
+  const flags = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith('--')) {
+      const k = a.slice(2);
+      if (k === 'json') flags.json = true;
+      else flags[k] = argv[++i];
+    } else {
+      args.push(a);
+    }
+  }
+  return { args, flags };
+}

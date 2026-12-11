@@ -1,0 +1,554 @@
+// A hub: one backbone (a worker running agent code) plus any number of endpoints
+// (browser tabs running agent code), an event log, and the capabilities to join it.
+import { Worker } from 'node:worker_threads';
+import { mkdirSync, readFileSync, writeFileSync, renameSync, appendFileSync, existsSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { randomBytes, createHash } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { describeError } from '../shared/errors.mjs';
+import { formatEvent } from './format.mjs';
+
+const BACKBONE_SILENT_MS = 5000;
+const ENDPOINT_SILENT_MS = 8000;
+const NOTIFY_QUIET_MS = 1500;
+const NOTIFY_MAX_WAIT_MS = 8000;
+const EVAL_TIMEOUT_MS = 10000;
+const MAX_EVENTS_IN_MEMORY = 5000;
+export const NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+export class Hub {
+  static create(root, id, { notify = null } = {}) {
+    const dir = join(root, id);
+    mkdirSync(dir, { recursive: true });
+    writeJson(join(dir, 'hub.json'), { id, created: new Date().toISOString(), notify, delivered: 0, next: { endpoint: {}, backbone: {} } });
+    return new Hub(root, id);
+  }
+
+  constructor(root, id) {
+    this.id = id;
+    this.dir = join(root, id);
+    for (const d of ['endpoints', 'code/endpoint', 'code/backbone']) mkdirSync(join(this.dir, d), { recursive: true });
+    this.meta = readJson(join(this.dir, 'hub.json'));
+    this.invites = readJson(join(this.dir, 'invites.json')) ?? {};
+    this.sessions = readJson(join(this.dir, 'sessions.json')) ?? {};
+    this.backbone = readJson(join(this.dir, 'backbone.json')) ?? { modules: [], status: {}, state: {} };
+    this.endpoints = new Map();
+    for (const f of readdirSync(join(this.dir, 'endpoints'))) {
+      if (!f.endsWith('.json')) continue;
+      const ep = readJson(join(this.dir, 'endpoints', f));
+      this.endpoints.set(ep.id, ep);
+    }
+    this.events = existsSync(this.eventsFile)
+      ? readFileSync(this.eventsFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).slice(-MAX_EVENTS_IN_MEMORY)
+      : [];
+    this.nextEventId = (this.events.at(-1)?.id ?? 0) + 1;
+    this.waiters = new Set();
+    this.pending = new Map();
+    this.saveTimers = new Map();
+    this.notifyState = { timer: null, firstPending: null, running: false, again: false, failures: 0 };
+    this.startBackbone();
+    this.beatTimer = setInterval(() => this.checkBeats(), 1000);
+    if (this.events.some((e) => e.id > this.meta.delivered && e.wake)) this.pokeNotifier();
+  }
+
+  get eventsFile() { return join(this.dir, 'events.jsonl'); }
+
+  // ---- persistence
+
+  save(what, ep) {
+    const key = ep ? `ep:${ep.id}` : what;
+    if (this.saveTimers.has(key)) return;
+    this.saveTimers.set(key, setTimeout(() => {
+      this.saveTimers.delete(key);
+      if (ep) return writeJson(join(this.dir, 'endpoints', `${ep.id}.json`), persistable(ep));
+      writeJson(join(this.dir, `${what}.json`), { hub: this.meta, invites: this.invites, sessions: this.sessions, backbone: this.backbone }[what]);
+    }, 200));
+  }
+
+  flush() {
+    for (const [key, t] of this.saveTimers) {
+      clearTimeout(t);
+      if (key.startsWith('ep:')) {
+        const ep = this.endpoints.get(key.slice(3));
+        if (ep) writeJson(join(this.dir, 'endpoints', `${ep.id}.json`), persistable(ep));
+      } else {
+        writeJson(join(this.dir, `${key}.json`), { hub: this.meta, invites: this.invites, sessions: this.sessions, backbone: this.backbone }[key]);
+      }
+    }
+    this.saveTimers.clear();
+  }
+
+  // ---- events
+
+  log(type, data = {}, { wake = true } = {}) {
+    const own = { id: this.nextEventId++, ts: new Date().toISOString(), type, wake };
+    const ev = { ...own, ...data, ...own };
+    delete ev.t;
+    appendFileSync(this.eventsFile, JSON.stringify(ev) + '\n');
+    this.events.push(ev);
+    if (this.events.length > MAX_EVENTS_IN_MEMORY) this.events.splice(0, this.events.length - MAX_EVENTS_IN_MEMORY);
+    for (const w of [...this.waiters]) w();
+    if (wake) this.pokeNotifier();
+    return ev;
+  }
+
+  eventsSince(since) {
+    if (this.events.length && since < this.events[0].id - 1 && existsSync(this.eventsFile)) {
+      return readFileSync(this.eventsFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.id > since);
+    }
+    return this.events.filter((e) => e.id > since);
+  }
+
+  waitForEvents(since, ms) {
+    const now = this.eventsSince(since);
+    if (now.length || ms <= 0) return Promise.resolve(now);
+    return new Promise((resolve) => {
+      const done = () => { clearTimeout(timer); this.waiters.delete(done); resolve(this.eventsSince(since)); };
+      const timer = setTimeout(done, ms);
+      this.waiters.add(done);
+    });
+  }
+
+  // ---- waking the agent: batch, then run the hub's notify command once per batch
+
+  pokeNotifier() {
+    if (!this.meta.notify) return;
+    const s = this.notifyState;
+    if (s.running) { s.again = true; return; }
+    const now = Date.now();
+    s.firstPending ??= now;
+    clearTimeout(s.timer);
+    const due = Math.min(now + NOTIFY_QUIET_MS, s.firstPending + NOTIFY_MAX_WAIT_MS);
+    s.timer = setTimeout(() => this.deliver(), Math.max(0, due - now));
+  }
+
+  async deliver() {
+    const s = this.notifyState;
+    const batch = this.eventsSince(this.meta.delivered);
+    if (!batch.some((e) => e.wake)) { s.firstPending = null; return; }
+    s.running = true;
+    const wakes = batch.filter((e) => e.wake);
+    const shown = batch.slice(-40);
+    const title = `${this.id}: ${wakes.length} event${wakes.length === 1 ? '' : 's'} (${[...new Set(wakes.map((e) => e.type))].join(', ')})`;
+    const body = [
+      `Hub ${this.id}, events #${batch[0].id}-#${batch.at(-1).id}.`,
+      batch.length > shown.length ? `(${batch.length - shown.length} earlier events not shown)` : null,
+      ...shown.map((e) => formatEvent(e)),
+      '',
+      `Full detail: mdui events ${this.id} --since ${batch[0].id - 1} --json`,
+    ].filter((l) => l !== null).join('\n') + '\n';
+    const ok = await runCommand(this.meta.notify, body, {
+      MDUI_HUB: this.id, MDUI_TITLE: title, MDUI_FIRST: String(batch[0].id), MDUI_LAST: String(batch.at(-1).id),
+    });
+    s.running = false;
+    if (ok) {
+      this.meta.delivered = batch.at(-1).id;
+      this.save('hub');
+      s.firstPending = null;
+      s.failures = 0;
+      if (s.again || this.eventsSince(this.meta.delivered).some((e) => e.wake)) { s.again = false; this.pokeNotifier(); }
+    } else {
+      s.failures++;
+      const wait = Math.min(5000 * 2 ** (s.failures - 1), 300000);
+      console.error(`[${this.id}] notify failed (${s.failures}x), retrying in ${wait / 1000}s`);
+      s.timer = setTimeout(() => this.deliver(), wait);
+    }
+  }
+
+  // ---- backbone
+
+  startBackbone() {
+    const w = new Worker(new URL('./backbone-runtime.mjs', import.meta.url), {
+      workerData: {
+        hub: this.id,
+        codeDir: join(this.dir, 'code', 'backbone'),
+        modules: this.backbone.modules,
+        state: this.backbone.state,
+        endpoints: this.endpointList(),
+      },
+    });
+    this.worker = w;
+    this.backboneBeat = Date.now();
+    this.backboneSilent = false;
+    w.on('message', (m) => this.fromBackbone(m));
+    w.on('error', (err) => this.log('error', { source: 'backbone', phase: 'fatal', ...describeError(err) }));
+    w.on('exit', (code) => {
+      if (this.worker !== w) return;
+      this.worker = null;
+      this.log('backbone.exited', { detail: `exit code ${code}` });
+    });
+  }
+
+  async restartBackbone() {
+    const old = this.worker;
+    this.worker = null;
+    await old?.terminate();
+    this.startBackbone();
+    this.log('backbone.restarted', {}, { wake: false });
+  }
+
+  toBackbone(msg) {
+    this.worker?.postMessage(msg);
+    return Boolean(this.worker);
+  }
+
+  fromBackbone(m) {
+    this.backboneBeat = Date.now();
+    if (this.backboneSilent) {
+      this.backboneSilent = false;
+      this.log('backbone.responsive', {}, { wake: false });
+    }
+    switch (m.t) {
+      case 'hb': break;
+      case 'state': this.backbone.state = m.state; this.save('backbone'); break;
+      case 'error': this.log('error', m); break;
+      case 'module.status': this.backbone.status[m.name] = statusOf(m); this.save('backbone'); break;
+      case 'forward': this.log('message', { endpoint: m.from.endpoint, identity: m.from.identity, module: m.from.module, data: m.data }); break;
+      case 'notify': this.log('notify', { title: m.title, data: m.data, module: m.module }); break;
+      case 'send': {
+        const ep = this.endpoints.get(m.endpoint);
+        if (ep?.socket) sendTo(ep, { t: 'msg', data: m.data, to: m.to });
+        else this.log('send.dropped', { endpoint: m.endpoint, detail: 'not connected' }, { wake: false });
+        break;
+      }
+      case 'broadcast':
+        for (const ep of this.endpoints.values()) if (ep.socket) sendTo(ep, { t: 'msg', data: m.data, to: m.to });
+        break;
+      case 'push':
+        try { this.push(m.endpoint, m.name, m.code, `backbone:${m.by}`); }
+        catch (err) { this.log('error', { source: 'backbone', phase: 'push', module: m.by, ...describeError(err) }); }
+        break;
+      case 'eval.result': this.settle(m); break;
+    }
+  }
+
+  checkBeats() {
+    const now = Date.now();
+    if (this.worker && !this.backboneSilent && now - this.backboneBeat > BACKBONE_SILENT_MS) {
+      this.backboneSilent = true;
+      this.log('backbone.unresponsive', { detail: `no heartbeat for ${Math.round((now - this.backboneBeat) / 1000)}s` });
+    }
+    for (const ep of this.endpoints.values()) {
+      if (ep.socket && !ep.silent && now - ep.lastBeat > ENDPOINT_SILENT_MS) {
+        ep.silent = true;
+        this.log('endpoint.unresponsive', { endpoint: ep.id, identity: ep.identity, detail: `connected but no heartbeat for ${Math.round((now - ep.lastBeat) / 1000)}s` });
+      }
+    }
+  }
+
+  // ---- endpoints
+
+  endpointList() {
+    return [...this.endpoints.values()].map((ep) => ({
+      id: ep.id, identity: ep.identity, caps: ep.caps, connected: Boolean(ep.socket), modules: ep.modules,
+    }));
+  }
+
+  attach(ws, session) {
+    let ep = null;
+    const helloTimer = setTimeout(() => ws.close(4400, 'no hello'), 10000);
+    ws.on('error', () => {});
+    ws.on('message', (raw) => {
+      let m;
+      try { m = JSON.parse(raw); } catch { return; }
+      if (!ep) {
+        if (m.t !== 'hello') return;
+        clearTimeout(helloTimer);
+        ep = this.connectEndpoint(ws, session, m);
+        return;
+      }
+      ep.lastBeat = Date.now();
+      if (ep.silent) {
+        ep.silent = false;
+        this.log('endpoint.responsive', { endpoint: ep.id, identity: ep.identity }, { wake: false });
+      }
+      this.fromEndpoint(ep, m);
+    });
+    ws.on('close', () => {
+      clearTimeout(helloTimer);
+      if (!ep || ep.socket !== ws) return;
+      ep.socket = null;
+      ep.lastSeen = new Date().toISOString();
+      this.save(null, ep);
+      this.log('endpoint.disconnected', { endpoint: ep.id, identity: ep.identity }, { wake: false });
+      this.toBackbone({ t: 'endpoints', endpoints: this.endpointList() });
+      this.toBackbone({ t: 'leave', endpoint: summary(ep) });
+    });
+  }
+
+  connectEndpoint(ws, session, hello) {
+    let ep = this.endpoints.get(hello.endpoint);
+    // A duplicated tab copies sessionStorage, so two live tabs can claim one endpoint id.
+    const isNew = !ep || ep.session !== session.hash || Boolean(ep.socket);
+    if (isNew) {
+      ep = { id: newId('e'), session: session.hash, identity: session.identity, caps: {}, modules: [], status: {}, state: {}, created: new Date().toISOString() };
+      this.endpoints.set(ep.id, ep);
+    } else if (hello.state) {
+      ep.state = hello.state;
+    }
+    ep.socket = ws;
+    ep.caps = hello.caps ?? {};
+    ep.lastBeat = Date.now();
+    ep.silent = false;
+    ep.lastSeen = new Date().toISOString();
+    this.save(null, ep);
+    sendTo(ep, {
+      t: 'welcome',
+      endpoint: ep.id,
+      identity: ep.identity,
+      state: ep.state,
+      modules: ep.modules.map((m) => ({ ...m, code: this.readCode('endpoint', m.name, m.version) })),
+    });
+    this.log(isNew ? 'endpoint.new' : 'endpoint.connected', { endpoint: ep.id, identity: ep.identity, caps: ep.caps }, { wake: isNew });
+    this.toBackbone({ t: 'endpoints', endpoints: this.endpointList() });
+    this.toBackbone({ t: 'join', endpoint: { ...summary(ep), isNew } });
+    return ep;
+  }
+
+  fromEndpoint(ep, m) {
+    switch (m.t) {
+      case 'hb': break;
+      case 'state': ep.state = m.state; this.save(null, ep); break;
+      case 'error': this.log('error', { ...m, endpoint: ep.id, identity: ep.identity }); break;
+      case 'module.status': ep.status[m.name] = statusOf(m); this.save(null, ep); break;
+      case 'msg': {
+        const from = { endpoint: ep.id, identity: ep.identity, module: m.module };
+        if (!this.toBackbone({ t: 'msg', from, data: m.data })) {
+          this.log('message', { ...from, data: m.data, detail: 'backbone not running' });
+        }
+        break;
+      }
+      case 'eval.result': this.settle(m); break;
+    }
+  }
+
+  // ---- what the agent can do
+
+  targetsOf(target) {
+    if (target === 'backbone') return null;
+    if (target === 'all') return [...this.endpoints.values()];
+    const ep = this.endpoints.get(target);
+    if (!ep) throw httpError(404, `no endpoint ${target} in hub ${this.id}`);
+    return [ep];
+  }
+
+  push(target, name, code, by = 'agent') {
+    if (!NAME_RE.test(name)) throw httpError(400, `bad module name ${JSON.stringify(name)}`);
+    const kind = target === 'backbone' ? 'backbone' : 'endpoint';
+    const eps = this.targetsOf(target);
+    const version = (this.meta.next[kind][name] ?? 0) + 1;
+    this.meta.next[kind][name] = version;
+    this.save('hub');
+    mkdirSync(join(this.dir, 'code', kind, name), { recursive: true });
+    writeFileSync(join(this.dir, 'code', kind, name, `${version}.mjs`), code);
+    if (kind === 'backbone') {
+      upsert(this.backbone.modules, name, version);
+      this.save('backbone');
+      this.toBackbone({ t: 'load', name, version });
+    } else {
+      for (const ep of eps) {
+        upsert(ep.modules, name, version);
+        this.save(null, ep);
+        if (ep.socket) sendTo(ep, { t: 'push', name, version, code });
+      }
+      this.toBackbone({ t: 'endpoints', endpoints: this.endpointList() });
+    }
+    this.log('code.pushed', { target, name, version, by }, { wake: false });
+    return { target, name, version, endpoints: eps?.map((e) => ({ id: e.id, connected: Boolean(e.socket) })) };
+  }
+
+  remove(target, name) {
+    if (target === 'backbone') {
+      this.backbone.modules = this.backbone.modules.filter((m) => m.name !== name);
+      delete this.backbone.status[name];
+      this.save('backbone');
+      this.toBackbone({ t: 'remove', name });
+    } else {
+      for (const ep of this.targetsOf(target)) {
+        ep.modules = ep.modules.filter((m) => m.name !== name);
+        delete ep.status[name];
+        this.save(null, ep);
+        if (ep.socket) sendTo(ep, { t: 'remove', name });
+      }
+      this.toBackbone({ t: 'endpoints', endpoints: this.endpointList() });
+    }
+    this.log('code.removed', { target, module: name }, { wake: false });
+  }
+
+  readCode(kind, name, version) {
+    return readFileSync(join(this.dir, 'code', kind, name, `${version}.mjs`), 'utf8');
+  }
+
+  versions(kind, name) {
+    const d = join(this.dir, 'code', kind, name);
+    if (!existsSync(d)) return [];
+    return readdirSync(d).map((f) => Number.parseInt(f, 10)).filter(Number.isFinite).sort((a, b) => a - b);
+  }
+
+  getState(target) {
+    if (target === 'backbone') return { state: this.backbone.state, live: Boolean(this.worker) };
+    const [ep] = this.targetsOf(target);
+    return { state: ep.state, live: Boolean(ep.socket), lastSeen: ep.lastSeen };
+  }
+
+  setState(target, path, value) {
+    if (target === 'backbone') {
+      if (!this.toBackbone({ t: 'state.set', path, value })) throw httpError(409, 'backbone is not running');
+      return;
+    }
+    for (const ep of this.targetsOf(target)) {
+      if (!ep.socket) throw httpError(409, `endpoint ${ep.id} is not connected; its state lives in its page`);
+      sendTo(ep, { t: 'state.set', path, value });
+    }
+  }
+
+  evaluate(target, code) {
+    const id = randomBytes(8).toString('hex');
+    if (target === 'backbone') {
+      if (!this.worker) throw httpError(409, 'backbone is not running');
+    } else {
+      const [ep] = this.targetsOf(target);
+      if (!ep.socket) throw httpError(409, `endpoint ${ep.id} is not connected`);
+    }
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        resolve({ ok: false, error: { name: 'Timeout', message: `no answer within ${EVAL_TIMEOUT_MS / 1000}s (hung, or a long await)` } });
+      }, EVAL_TIMEOUT_MS);
+      this.pending.set(id, (m) => { clearTimeout(timer); resolve(m); });
+      if (target === 'backbone') this.toBackbone({ t: 'eval', id, code });
+      else sendTo(this.endpoints.get(target), { t: 'eval', id, code });
+    });
+  }
+
+  settle(m) {
+    const done = this.pending.get(m.id);
+    if (!done) return;
+    this.pending.delete(m.id);
+    done({ ok: m.ok, value: m.value, error: m.error });
+  }
+
+  async restart(target) {
+    if (target === 'backbone') return this.restartBackbone();
+    for (const ep of this.targetsOf(target)) if (ep.socket) sendTo(ep, { t: 'reload' });
+  }
+
+  overview() {
+    return {
+      id: this.id,
+      notify: this.meta.notify,
+      backbone: { running: Boolean(this.worker), responsive: !this.backboneSilent, modules: withStatus(this.backbone.modules, this.backbone.status) },
+      endpoints: [...this.endpoints.values()].map((ep) => ({
+        id: ep.id, identity: ep.identity, connected: Boolean(ep.socket), responsive: !ep.silent,
+        lastSeen: ep.lastSeen, caps: ep.caps, modules: withStatus(ep.modules, ep.status),
+      })),
+      lastEvent: this.nextEventId - 1,
+      delivered: this.meta.delivered,
+    };
+  }
+
+  // ---- capabilities
+
+  createInvite(identity, ttlMs) {
+    const token = randomBytes(24).toString('base64url');
+    this.invites[hash(token)] = { identity, created: new Date().toISOString(), expires: Date.now() + ttlMs };
+    this.save('invites');
+    return token;
+  }
+
+  invite(token) {
+    const inv = this.invites[hash(token)];
+    return inv && inv.expires > Date.now() ? inv : null;
+  }
+
+  redeem(token) {
+    const h = hash(token);
+    const inv = this.invite(token);
+    if (!inv) return null;
+    delete this.invites[h];
+    this.save('invites');
+    const secret = randomBytes(32).toString('base64url');
+    this.sessions[hash(secret)] = { identity: inv.identity, created: new Date().toISOString() };
+    this.save('sessions');
+    return secret;
+  }
+
+  session(secret) {
+    const h = hash(secret ?? '');
+    const s = this.sessions[h];
+    return s ? { hash: h, identity: s.identity } : null;
+  }
+
+  close() {
+    clearInterval(this.beatTimer);
+    clearTimeout(this.notifyState.timer);
+    this.worker?.terminate();
+    this.flush();
+  }
+}
+
+function persistable(ep) {
+  const { socket, lastBeat, silent, ...rest } = ep;
+  return rest;
+}
+
+function summary(ep) {
+  return { id: ep.id, identity: ep.identity, caps: ep.caps, modules: ep.modules };
+}
+
+function statusOf(m) {
+  return { version: m.version, ok: m.ok, phase: m.phase, running: m.running, at: new Date().toISOString() };
+}
+
+function withStatus(mods, status) {
+  return mods.map((m) => ({ ...m, status: status[m.name] ?? null }));
+}
+
+function upsert(list, name, version) {
+  const m = list.find((x) => x.name === name);
+  if (m) m.version = version;
+  else list.push({ name, version });
+}
+
+function sendTo(ep, msg) {
+  ep.socket.send(JSON.stringify(msg));
+}
+
+function newId(prefix) {
+  const alphabet = 'abcdefghijkmnpqrstuvwxyz23456789';
+  return prefix + [...randomBytes(6)].map((b) => alphabet[b % alphabet.length]).join('');
+}
+
+function hash(s) {
+  return createHash('sha256').update(s).digest('hex');
+}
+
+export function httpError(status, message) {
+  return Object.assign(new Error(message), { status });
+}
+
+export function readJson(file) {
+  try { return JSON.parse(readFileSync(file, 'utf8')); } catch (err) { if (err.code === 'ENOENT') return null; throw err; }
+}
+
+export function writeJson(file, value) {
+  writeFileSync(`${file}.tmp`, JSON.stringify(value, null, 2));
+  renameSync(`${file}.tmp`, file);
+}
+
+function runCommand(cmd, input, env) {
+  return new Promise((resolve) => {
+    const child = spawn('/bin/sh', ['-c', cmd], { env: { ...process.env, ...env }, stdio: ['pipe', 'ignore', 'pipe'] });
+    let err = '';
+    const timer = setTimeout(() => child.kill('SIGKILL'), 30000);
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('error', (e) => { clearTimeout(timer); console.error(`notify: ${e.message}`); resolve(false); });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (code !== 0) console.error(`notify exited ${code}: ${err.trim().slice(0, 500)}`);
+      resolve(code === 0);
+    });
+    child.stdin.on('error', () => {});
+    child.stdin.end(input);
+  });
+}

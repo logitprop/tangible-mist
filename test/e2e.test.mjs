@@ -1,0 +1,182 @@
+// End to end, in a real browser: a host in a child process, an agent talking to /api.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { chromium } from 'playwright';
+import WebSocket from 'ws';
+
+const port = 5300 + Math.floor(Math.random() * 500);
+const origin = `http://127.0.0.1:${port}`;
+const stateDir = mkdtempSync(join(tmpdir(), 'mdui-e2e-'));
+const sink = join(stateDir, 'agent-inbox.txt');
+let host, browser, token;
+
+const api = async (method, path, body) => {
+  const res = await fetch(origin + path, {
+    method,
+    headers: { authorization: `Bearer ${token}`, ...(body && typeof body !== 'string' ? { 'content-type': 'application/json' } : {}) },
+    body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
+  });
+  const t = await res.text();
+  if (!res.ok) throw new Error(`${method} ${path}: ${res.status} ${t}`);
+  return res.headers.get('content-type')?.includes('json') ? JSON.parse(t) : t;
+};
+const push = (target, name, code) => api('PUT', `/api/hubs/demo/${target}/modules/${name}`, code);
+const events = (since = 0) => api('GET', `/api/hubs/demo/events?since=${since}`);
+const until = async (what, fn, ms = 5000) => {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+};
+const event = (pred, what, ms) => until(what, async () => (await events()).find(pred), ms);
+
+before(async () => {
+  host = spawn(process.execPath, ['bin/mdui.mjs', 'serve'], {
+    env: { ...process.env, MDUI_STATE: stateDir, MDUI_PORT: String(port) },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  await new Promise((resolve) => host.stdout.once('data', resolve));
+  token = readFileSync(join(stateDir, 'agent-token'), 'utf8').trim();
+  await api('POST', '/api/hubs', { id: 'demo', notify: `cat >> '${sink}'; echo "--- $MDUI_TITLE" >> '${sink}'` });
+  browser = await chromium.launch();
+});
+
+after(async () => {
+  await browser?.close();
+  host?.kill();
+  if (process.env.MDUI_E2E_KEEP) console.log(`kept ${stateDir}`);
+  else rmSync(stateDir, { recursive: true, force: true });
+});
+
+async function join_(name) {
+  const { url } = await api('POST', '/api/hubs/demo/invites', { identity: { name } });
+  const page = await browser.newPage();
+  await page.goto(url);
+  await page.goto(url);
+  await page.getByRole('button', { name: 'Join' }).click();
+  await page.waitForURL(`${origin}/h/demo/`);
+  return { page, url };
+}
+
+const COUNTER = (label) => `
+export default function mount(ctx) {
+  ctx.state.count ??= 0;
+  const b = document.createElement('button');
+  b.id = 'counter';
+  const render = () => { b.textContent = '${label} ' + ctx.state.count; };
+  ctx.listen(b, 'click', () => { ctx.state.count++; ctx.send({ clicked: ctx.state.count }); });
+  ctx.watch(render);
+  render();
+  ctx.root.append(b);
+}`;
+
+test('the loop: join, push, swap, message, errors, reload, hangs', async (t) => {
+  const { page, url } = await join_('Guest');
+
+  await t.test('a GET does not burn the invite; the click does', async () => {
+    const res = await fetch(url);
+    assert.equal(res.status, 410);
+  });
+
+  let ep;
+  await t.test('a new endpoint starts empty and wakes the agent', async () => {
+    await page.getByText('empty endpoint').waitFor();
+    const e = await event((e) => e.type === 'endpoint.new', 'endpoint.new');
+    assert.deepEqual(e.identity, { name: 'Guest' });
+    ep = e.endpoint;
+    await until('notify delivery', () => existsSync(sink) && readFileSync(sink, 'utf8').includes('endpoint.new'));
+  });
+
+  await t.test('push installs a module; state is mirrored to the host', async () => {
+    await push('backbone', 'relay', `export default (ctx) => { ctx.onMessage((d, from) => ctx.notify('click', { d, from: from.endpoint })); }`);
+    await push(ep, 'counter', COUNTER('Count'));
+    await page.locator('#counter').click();
+    await page.locator('#counter').click();
+    assert.equal(await page.locator('#counter').textContent(), 'Count 2');
+    await until('state mirror', async () => (await api('GET', `/api/hubs/demo/${ep}/state`)).state.count === 2);
+    await event((e) => e.type === 'notify' && e.data?.d?.clicked === 2, 'backbone notify');
+  });
+
+  await t.test('hot-swap keeps state', async () => {
+    await push(ep, 'counter', COUNTER('Clicks:'));
+    await until('new label', async () => (await page.locator('#counter').textContent()) === 'Clicks: 2');
+  });
+
+  await t.test('a failing mount shows a placeholder and is reported with its module', async () => {
+    await push(ep, 'broken', `export default () => { null.boom; }`);
+    await page.getByText('broken@1 failed').waitFor();
+    const e = await event((e) => e.type === 'error' && e.module === 'broken', 'error event');
+    assert.equal(e.phase, 'mount');
+    assert.equal(e.version, 1);
+    assert.match(e.stack, /mdui:broken@1/);
+    assert.equal(await page.locator('#counter').textContent(), 'Clicks: 2');
+  });
+
+  await t.test('an error storm is one event plus one count', async () => {
+    await push(ep, 'storm', `export default (ctx) => { const t = setInterval(() => { throw new Error('tick'); }, 10); ctx.cleanup(() => clearInterval(t)); setTimeout(() => clearInterval(t), 600); }`);
+    const summary = await event((e) => e.type === 'error' && e.module === 'storm' && e.repeated, 'storm summary', 6000);
+    const all = (await events()).filter((e) => e.type === 'error' && e.module === 'storm');
+    assert.equal(all.length, 2);
+    assert.ok(summary.repeated > 5, `repeated ${summary.repeated}`);
+    await api('DELETE', `/api/hubs/demo/${ep}/modules/storm`);
+  });
+
+  await t.test('reload rebuilds the endpoint from the host: same id, code and state', async () => {
+    await page.reload();
+    await until('rebuilt', async () => (await page.locator('#counter').textContent().catch(() => '')) === 'Clicks: 2');
+    const o = await api('GET', '/api/hubs/demo');
+    assert.equal(o.endpoints.length, 1);
+    assert.equal(o.endpoints[0].id, ep);
+  });
+
+  await t.test('the agent can set state and evaluate in the page', async () => {
+    await api('POST', `/api/hubs/demo/${ep}/state`, { path: 'count', value: 40 });
+    await until('state set', async () => (await page.locator('#counter').textContent()) === 'Clicks: 40');
+    const r = await api('POST', `/api/hubs/demo/${ep}/eval`, `return document.querySelector('#counter').textContent`);
+    assert.deepEqual(r, { ok: true, value: 'Clicks: 40' });
+  });
+
+  await t.test('backbone code can install code on new endpoints without waking the agent first', async () => {
+    await push('backbone', 'greeter', `export default (ctx) => { ctx.onJoin((e) => { if (e.isNew) ctx.push(e.id, 'hello', "export default (c) => { c.root.textContent = 'hi ' + c.endpoint.identity.name; }"); }); }`);
+    const { page: p2 } = await join_('Second');
+    await p2.getByText('hi Second').waitFor();
+    await p2.close();
+  });
+
+  await t.test('a socket from another origin is refused even with the cookie', async () => {
+    const [c] = await page.context().cookies();
+    const code = await new Promise((resolve) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/h/demo/ws`, { headers: { cookie: `mdui=${c.value}`, origin: 'https://evil.example' } });
+      ws.on('unexpected-response', (_, res) => resolve(res.statusCode));
+      ws.on('open', () => resolve('open'));
+    });
+    assert.equal(code, 403);
+  });
+
+  await t.test('a hung backbone is reported, and restarting it brings it back', async () => {
+    const hang = api('POST', '/api/hubs/demo/backbone/eval', 'while (true) {}');
+    await event((e) => e.type === 'backbone.unresponsive', 'backbone.unresponsive', 9000);
+    assert.equal((await hang).ok, false);
+    await api('POST', '/api/hubs/demo/backbone/restart');
+    const r = await api('POST', '/api/hubs/demo/backbone/eval', 'return [...ctx.modules.keys()]');
+    assert.deepEqual(r.value, ['relay', 'greeter']);
+  });
+
+  await t.test('a hung endpoint is reported', async () => {
+    api('POST', `/api/hubs/demo/${ep}/eval`, 'while (true) {}').catch(() => {});
+    await event((e) => e.type === 'endpoint.unresponsive' && e.endpoint === ep, 'endpoint.unresponsive', 12000);
+  });
+
+  await t.test('the agent was woken in batches, not once per event', async () => {
+    const batches = readFileSync(sink, 'utf8').split('\n--- ').length - 1;
+    const wakeEvents = (await events()).filter((e) => e.wake).length;
+    assert.ok(batches < wakeEvents, `${batches} batches for ${wakeEvents} waking events`);
+  });
+});

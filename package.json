@@ -1,0 +1,23 @@
+{
+  "name": "model-driven-ui",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A live web UI that an agent rewrites while it runs",
+  "bin": {
+    "mdui": "bin/mdui.mjs"
+  },
+  "scripts": {
+    "serve": "node bin/mdui.mjs serve",
+    "test": "node --test test/"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "playwright": "1.62.1"
+  }
+}
