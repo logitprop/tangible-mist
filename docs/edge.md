@@ -183,7 +183,20 @@ mist invite family --name Sam              # the link now points at the edge
 | `MIST_JOIN_RATE` | `0.1,5` | joins per second per address, and the burst |
 | `MIST_RATE` | `40,200` | messages per second per tab, and the burst |
 | `MIST_QUEUE_BYTES` | 16 MB | how much the away queue may hold |
+| `MIST_FRAME_ANCESTORS` | none: no frames | who may frame the pages of a session made from a `--framed` invite |
 | `MIST_GATE_ISSUER`, `MIST_GATE_AUD`, `MIST_GATE_HEADER` | off | turn the gate check on; the core then needs `mist link ... --gate-keys <the gate's key URL>` |
+
+## A session in someone else's frame
+
+An agent harness may show a wisp in a pane of its own page, a frame of another site. A
+plain session can't live there: its cookie is SameSite=Lax, which a cross-site frame
+never gets, and every page says `frame-ancestors 'none'`. So framing is per invite:
+`mist invite <wisp> --name <n> --framed`. Only that invite's join page, and the pages of
+the session it makes, may be framed, and only by the origins in `MIST_FRAME_ANCESTORS`
+(unset: by nobody). Its cookie is `SameSite=None; Secure; Partitioned`: the browser ties
+it to the frame's top-level site, so it works under that site and nowhere else. The new
+session is announced as "in a viewer pane". Give framed invites only to the person whose
+viewer it is.
 
 ## Not in the first version
 

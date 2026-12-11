@@ -29,10 +29,10 @@ export class EdgeStore {
 
   // ---- invites: the core sends only the hash of the token it hands out
 
-  addInvite(h, identity, expires) {
+  addInvite(h, identity, expires, framed = false) {
     if (!/^[0-9a-f]{64}$/.test(h ?? '')) return;
     const latest = Date.now() + this.cfg.maxInviteDays * 86400000;
-    this.invites[h] = { identity: identity ?? null, created: new Date().toISOString(), expires: Math.min(Number(expires) || 0, latest) };
+    this.invites[h] = { identity: identity ?? null, created: new Date().toISOString(), expires: Math.min(Number(expires) || 0, latest), ...(framed === true ? { framed: true } : {}) };
     this.save('invites');
   }
 
@@ -48,7 +48,7 @@ export class EdgeStore {
     this.save('invites');
     const secret = randomBytes(32).toString('base64url');
     const h = hash(secret);
-    this.sessions[h] = { identity: inv.identity, created: new Date().toISOString(), ...(gateEmail ? { gate: gateEmail } : {}) };
+    this.sessions[h] = { identity: inv.identity, created: new Date().toISOString(), ...(gateEmail ? { gate: gateEmail } : {}), ...(inv.framed ? { framed: true } : {}) };
     this.save('sessions');
     return { secret, hash: h, ...this.sessions[h] };
   }
@@ -66,7 +66,7 @@ export class EdgeStore {
     }
     // A session made behind the gate works only for the gate identity that made it.
     if (s.gate && s.gate !== claims?.email) return null;
-    return { hash: h, identity: s.identity };
+    return { hash: h, identity: s.identity, framed: Boolean(s.framed) };
   }
 
   revoke(h) {

@@ -555,9 +555,9 @@ export class Wisp {
 
   // ---- capabilities
 
-  createInvite(identity, ttlMs) {
+  createInvite(identity, ttlMs, { framed = false } = {}) {
     const token = randomBytes(24).toString('base64url');
-    const invite = { identity, created: new Date().toISOString(), expires: Date.now() + ttlMs };
+    const invite = { identity, created: new Date().toISOString(), expires: Date.now() + ttlMs, ...(framed && this.link ? { framed: true } : {}) };
     // Behind an edge the edge redeems invites; it is told only the token's hash.
     if (this.link) {
       if (!this.link.send({ t: 'invite.add', hash: hash(token), ...invite })) throw httpError(503, 'the edge is not connected, so it could not be told about the invite');
@@ -604,8 +604,8 @@ export class Wisp {
     const identity = m.identity ?? null;
     this.sessions[m.hash] = { identity, created: String(m.created ?? new Date().toISOString()) };
     this.save('sessions');
-    const device = String(m.device ?? '').slice(0, 120);
-    this.log('session.new', { identity, detail: device, untrusted: true }, { wake: false });
+    const device = String(m.device ?? '').slice(0, 120) + (m.framed === true ? ', in a viewer pane' : '');
+    this.log('session.new', { identity, detail: device, untrusted: true, ...(m.framed === true ? { framed: true } : {}) }, { wake: false });
     const to = this.meta.noticeTo ?? [];
     if (!to.length) {
       this.log('notice.failed', { identity, detail: 'a new device signed in, and no one is set to be told (mist notice)' });

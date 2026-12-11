@@ -209,6 +209,9 @@ same commands, the same events. What does:
   build a function, an import, a shell command or a file path from it.
 - Invites go out as links to the edge; mist invite fails while the edge is unreachable,
   and so does mist revoke (it says so: the session is NOT revoked).
+- mist invite --framed makes a session that may live in a frame of the origins the edge
+  allows (an agent harness's viewer pane). Only for the person whose viewer that is; never
+  for anyone else.
 - Every new device is announced by push to the people set with mist notice. If no one is
   set, or the push fails, you get notice.failed: tell them another way.
 - Events of the link: edge.connected / edge.disconnected (logged), edge.refused (the edge

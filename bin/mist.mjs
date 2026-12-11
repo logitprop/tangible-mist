@@ -14,8 +14,9 @@ const USAGE = `mist — tangible mist: drive a live UI from an agent
   mist delete <wisp>                          close a wisp and delete everything in it
   mist app <wisp> [--name <n>] [--color <css>] [--icon <file.svg>]
                                              how the wisp looks when installed as an app
-  mist invite <wisp> [--name <n>] [--identity <json>] [--ttl <s|m|h|d>]
-                                             single-use join link
+  mist invite <wisp> [--name <n>] [--identity <json>] [--ttl <s|m|h|d>] [--framed]
+                                             single-use join link (--framed: behind an edge, a
+                                             session that may live in a frame, see docs/edge.md)
   mist ls <wisp>                              backbone and endpoints, with module versions and status
   mist push <wisp> <target> <module> [file]   install or hot-swap a module (code from file or stdin)
   mist rm <wisp> <target> <module>            unmount and remove a module
@@ -99,7 +100,7 @@ async function main() {
     }
     case 'invite': {
       const identity = flags.identity ? JSON.parse(flags.identity) : flags.name ? { name: flags.name } : null;
-      const r = await call('POST', `/api/wisps/${enc(need(0, 'wisp'))}/invites`, { identity, ttlSeconds: seconds(flags.ttl ?? '7d') });
+      const r = await call('POST', `/api/wisps/${enc(need(0, 'wisp'))}/invites`, { identity, ttlSeconds: seconds(flags.ttl ?? '7d'), framed: Boolean(flags.framed) });
       console.log(r.url);
       return;
     }
@@ -231,7 +232,7 @@ function parse(argv) {
     const a = argv[i];
     if (a.startsWith('--')) {
       const k = a.slice(2);
-      if (k === 'json' || k === 'show') flags[k] = true;
+      if (k === 'json' || k === 'show' || k === 'framed') flags[k] = true;
       else flags[k] = argv[++i];
     } else {
       args.push(a);

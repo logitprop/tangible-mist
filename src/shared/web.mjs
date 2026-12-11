@@ -10,6 +10,11 @@ export const SERVICE_WORKER = new URL('../client/sw.js', import.meta.url);
 
 // The policy of a wisp page on the open internet. Agent code is the point, so eval and
 // blob modules are allowed; everything is same-origin, and nothing may frame the page.
+// The same policy with another frame-ancestors list.
+export function framedBy(csp, ancestors) {
+  return csp.replace(/frame-ancestors [^;]*/, `frame-ancestors ${ancestors}`);
+}
+
 export const PUBLIC_CSP = "default-src 'self'; script-src 'self' blob: 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
   + "connect-src 'self'; font-src 'self'; object-src 'none'; worker-src 'self' blob:; manifest-src 'self'; "
   + "frame-ancestors 'none'; base-uri 'none'; form-action 'self'";

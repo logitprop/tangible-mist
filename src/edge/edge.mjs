@@ -14,7 +14,7 @@ import { loadOrCreateKey, publicKeyFrom, nonce, validNonce, signAs, verifyAs } f
 import { capError, bucket } from '../shared/limits.mjs';
 import {
   FRAMEWORK_FILES, SERVICE_WORKER, script, page as webPage, shellBody, shellHead, joinPage, appOf, sendManifest, sendIcon,
-  sessionCookie, cookie, pathParts,
+  sessionCookie, cookie, pathParts, framedBy,
 } from '../shared/web.mjs';
 
 const AUTH_WAIT_MS = 10000;
@@ -46,7 +46,11 @@ export function startEdge() {
   const joins = { all: bucket(cfg.joinRate.all.perSecond, cfg.joinRate.all.burst), byIp: new Map() };
   let link = null;
 
-  const page = (res, status, title, body, opts = {}) => webPage(res, status, title, body, { ...opts, csp: cfg.csp, frameAncestors: "'none'" });
+  // Only what a --framed invite made may be framed, and only by MIST_FRAME_ANCESTORS.
+  const framing = (framed) => (framed && cfg.frameAncestors ? cfg.frameAncestors : "'none'");
+  const page = (res, status, title, body, { framed = false, ...opts } = {}) => webPage(res, status, title, body, {
+    ...opts, csp: framedBy(cfg.csp, framing(framed)), frameAncestors: framing(framed),
+  });
   const notFound = (res) => page(res, 404, 'Not found', '<p>Nothing here.</p>');
 
   // ---- to the core, or into the queue while it is away
@@ -94,7 +98,7 @@ export function startEdge() {
       if (!new URL(req.url, 'http://x').pathname.endsWith('/')) return notFound(res);
       if (!session) return page(res, 403, 'Not invited', '<p>Open the invite link you were given to join.</p>');
       return page(res, 200, appOf(cfg.wisp, store.app).name, shellBody(), {
-        bare: true, shell: true, head: shellHead(cfg.wisp, store.app, { credentials: true }),
+        bare: true, shell: true, head: shellHead(cfg.wisp, store.app, { credentials: true }), framed: session.framed,
       });
     }
     if (!session || parts.length !== 3) return notFound(res);
@@ -116,7 +120,7 @@ export function startEdge() {
     if (req.method === 'GET' || req.method === 'HEAD') {
       if (store.session(cookie(req), claims)) return page(res, 303, 'Joined', '', { headers: { location: base } });
       const inv = store.invite(token);
-      return inv ? page(res, 200, `Join ${cfg.wisp}`, joinPage(cfg.wisp, inv.identity)) : gone();
+      return inv ? page(res, 200, `Join ${cfg.wisp}`, joinPage(cfg.wisp, inv.identity), { framed: inv.framed }) : gone();
     }
     if (req.method !== 'POST') return notFound(res);
     const ip = clientIp(req);
@@ -129,9 +133,12 @@ export function startEdge() {
       report('invite.failed', 'used, expired or never issued');
       return gone();
     }
-    toCore({ t: 'session.new', hash: s.hash, identity: s.identity, created: s.created, device: deviceOf(req.headers['user-agent']) });
+    toCore({ t: 'session.new', hash: s.hash, identity: s.identity, created: s.created, device: deviceOf(req.headers['user-agent']), ...(s.framed ? { framed: true } : {}) });
     report('invite.redeemed', '', s.identity);
-    res.writeHead(303, { location: base, 'set-cookie': sessionCookie(s.secret, base, Math.round(cfg.sessionDays * 86400), `SameSite=Lax${secure ? '; Secure' : ''}`) });
+    // Inside a frame of another site only a SameSite=None cookie arrives; Partitioned ties it
+    // to that frame's top-level site, so it works nowhere else.
+    const sameSite = s.framed && cfg.frameAncestors && secure ? 'SameSite=None; Secure; Partitioned' : `SameSite=Lax${secure ? '; Secure' : ''}`;
+    res.writeHead(303, { location: base, 'set-cookie': sessionCookie(s.secret, base, Math.round(cfg.sessionDays * 86400), sameSite) });
     res.end();
   }
 
@@ -322,7 +329,7 @@ export function startEdge() {
       case 'ping':
         if (tab) { tab.pingPending = true; tab.ws.ping(); }
         return;
-      case 'invite.add': store.addInvite(m.hash, m.identity, m.expires); return;
+      case 'invite.add': store.addInvite(m.hash, m.identity, m.expires, m.framed); return;
       case 'session.revoke':
         store.revoke(m.hash);
         for (const t of tabs.values()) if (t.session.hash === m.hash) t.ws.close(4403, 'session revoked');

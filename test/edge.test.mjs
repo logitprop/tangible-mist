@@ -18,6 +18,7 @@ const ports = 7000 + Math.floor(Math.random() * 400) * 8;
 const core = { port: ports, dir: mkdtempSync(join(tmpdir(), 'mist-core-')) };
 const edge = { port: ports + 1, link: ports + 2, dir: mkdtempSync(join(tmpdir(), 'mist-edge-')) };
 const gated = { port: ports + 3, link: ports + 4, dir: mkdtempSync(join(tmpdir(), 'mist-gated-')) };
+const framed = { port: ports + 5, link: ports + 6, dir: mkdtempSync(join(tmpdir(), 'mist-framed-')) };
 const edgeUrl = `http://127.0.0.1:${edge.port}`;
 const AWAY = 'The laptop is asleep; this comes back later.';
 const coreEnv = { ...process.env, MIST_STATE: core.dir, MIST_PORT: String(core.port), MIST_URL: `http://127.0.0.1:${core.port}`, MIST_PUSH_HOSTS: '127.0.0.1' };
@@ -86,7 +87,7 @@ after(async () => {
   await browser?.close();
   pushService.server?.close();
   for (const p of procs) await stop(p);
-  for (const d of [core.dir, edge.dir, gated.dir]) rmSync(d, { recursive: true, force: true });
+  for (const d of [core.dir, edge.dir, gated.dir, framed.dir]) rmSync(d, { recursive: true, force: true });
 });
 
 async function invite(name, w = 'fam') {
@@ -362,6 +363,45 @@ test('with a gate in front, nothing answers without its signed token, and a sess
   assert.equal((await fetch(`${url}/w/gated/`, { headers: { cookie, ...as('someone@example.org') } })).status, 403, 'the cookie alone, under another identity');
   assert.equal((await fetch(`${url}/w/gated/`, { headers: { cookie } })).status, 403, 'the cookie alone, around the gate');
   keys.close();
+});
+
+test('a --framed invite, and only that, makes a session a viewer may frame', async () => {
+  const VIEWER = 'http://127.0.0.1:4100 http://localhost:4100';
+  const key = (await run(process.execPath, ['bin/mist.mjs', 'edge-key'], { env: edgeEnv(framed), encoding: 'utf8' })).stdout.trim();
+  // An https public address, so the edge sets Secure cookies; the test still talks plain http to it.
+  await spawnUntilOutput(['edge'], edgeEnv(framed, { MIST_EDGE_WISP: 'pane', MIST_CORE_KEY: coreKey, MIST_PUBLIC_URL: 'https://pane.example', MIST_FRAME_ANCESTORS: VIEWER }));
+  await mist('wisp', 'pane');
+  await mist('link', 'pane', `ws://127.0.0.1:${framed.link}/link`, '--key', key, '--public-url', 'https://pane.example');
+  await until('the pane link', async () => (await overview('pane')).edge?.connected);
+  const local = (u) => u.replace('https://pane.example', `http://127.0.0.1:${framed.port}`);
+  const ancestors = (res) => /frame-ancestors ([^;]*)/.exec(res.headers.get('content-security-policy'))[1];
+  const through = async (args) => {
+    const url = local((await mist('invite', 'pane', ...args)).trim());
+    const page = await fetch(url);
+    const res = await fetch(url, { method: 'POST', redirect: 'manual', headers: { 'x-forwarded-for': `198.51.100.${nextIp++}` } });
+    const set = res.headers.get('set-cookie');
+    const shell = await fetch(`http://127.0.0.1:${framed.port}/w/pane/`, { headers: { cookie: /mist=([^;]+)/.exec(set)[0] } });
+    return { join: ancestors(page), set, shell: ancestors(shell), shellStatus: shell.status };
+  };
+  const plain = await through(['--name', 'Kim']);
+  assert.equal(plain.join, "'none'");
+  assert.match(plain.set, /SameSite=Lax; Secure/);
+  assert.doesNotMatch(plain.set, /Partitioned|SameSite=None/);
+  assert.equal(plain.shell, "'none'");
+  const inPane = await through(['--name', 'Lou', '--framed']);
+  assert.equal(inPane.join, VIEWER);
+  assert.match(inPane.set, /SameSite=None; Secure; Partitioned/);
+  assert.equal(inPane.shellStatus, 200);
+  assert.equal(inPane.shell, VIEWER);
+  assert.equal(ancestors(await fetch(`http://127.0.0.1:${framed.port}/w/pane/`)), "'none'", 'the page for strangers stays unframeable');
+  const ev = (await events('pane')).find((e) => e.type === 'session.new' && e.identity?.name === 'Lou');
+  assert.equal(ev.framed, true);
+  assert.match(ev.detail, /, in a viewer pane$/);
+  // An edge without MIST_FRAME_ANCESTORS ignores --framed.
+  const url = await mist('invite', 'fam', '--name', 'Max', '--framed');
+  assert.equal(ancestors(await fetch(url.trim())), "'none'");
+  const res = await fetch(url.trim(), { method: 'POST', redirect: 'manual', headers: { 'x-forwarded-for': `198.51.100.${nextIp++}` } });
+  assert.doesNotMatch(res.headers.get('set-cookie'), /Partitioned|SameSite=None/);
 });
 
 test('the gate\'s token check, piece by piece', () => {

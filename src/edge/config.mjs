@@ -21,6 +21,9 @@ export const edgeConfig = {
   gate: env.MIST_GATE_ISSUER && env.MIST_GATE_AUD
     ? { issuer: env.MIST_GATE_ISSUER, audience: env.MIST_GATE_AUD, header: (env.MIST_GATE_HEADER ?? 'cf-access-jwt-assertion').toLowerCase() }
     : null,
+  // Who may frame the pages of a session made from a --framed invite (an agent harness's
+  // viewer, say). Unset: nobody, whatever the invite says.
+  frameAncestors: env.MIST_FRAME_ANCESTORS || null,
   // Behind a proxy every request comes from the proxy; it names the client in a header,
   // and the last entry is the one it wrote itself.
   clientIpHeader: env.MIST_CLIENT_IP_HEADER?.toLowerCase() ?? null,

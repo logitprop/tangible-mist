@@ -161,8 +161,8 @@ export function startServer() {
     if (p[2] === 'sessions' && p.length === 3 && m === 'GET') return send(res, 200, wisp.listSessions());
     if (p[2] === 'sessions' && p.length === 4 && m === 'DELETE') return send(res, 200, wisp.revoke(p[3]));
     if (p[2] === 'invites' && m === 'POST') {
-      const { identity = null, ttlSeconds = 7 * 86400 } = await json(req);
-      const t = wisp.createInvite(identity, ttlSeconds * 1000);
+      const { identity = null, ttlSeconds = 7 * 86400, framed = false } = await json(req);
+      const t = wisp.createInvite(identity, ttlSeconds * 1000, { framed: framed === true });
       const publicUrl = wisp.meta.edge?.publicUrl ?? config.publicUrl;
       return send(res, 201, { url: `${publicUrl}/w/${encodeURIComponent(wisp.id)}/join/${t}`, expiresInSeconds: ttlSeconds });
     }
