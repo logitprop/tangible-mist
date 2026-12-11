@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import { randomBytes, createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { describeError } from '../shared/errors.mjs';
-import { formatEvent } from './format.mjs';
 
 const BACKBONE_SILENT_MS = 5000;
 const ENDPOINT_SILENT_MS = 8000;
@@ -86,6 +85,7 @@ export class Hub {
     const own = { id: this.nextEventId++, ts: new Date().toISOString(), type, wake };
     const ev = { ...own, ...data, ...own };
     delete ev.t;
+    ev.group = groupKey(ev);
     appendFileSync(this.eventsFile, JSON.stringify(ev) + '\n');
     this.events.push(ev);
     if (this.events.length > MAX_EVENTS_IN_MEMORY) this.events.splice(0, this.events.length - MAX_EVENTS_IN_MEMORY);
@@ -111,7 +111,9 @@ export class Hub {
     });
   }
 
-  // ---- waking the agent: batch, then run the hub's notify command once per batch
+  // ---- waking the agent: batch, then run the hub's notify command once per batch, with the
+  // undelivered events as a JSON array on stdin. How much of that reaches the agent, and
+  // how often, is the command's business.
 
   pokeNotifier() {
     if (!this.meta.notify) return;
@@ -129,18 +131,8 @@ export class Hub {
     const batch = this.eventsSince(this.meta.delivered);
     if (!batch.some((e) => e.wake)) { s.firstPending = null; return; }
     s.running = true;
-    const wakes = batch.filter((e) => e.wake);
-    const shown = batch.slice(-40);
-    const title = `${this.id}: ${wakes.length} event${wakes.length === 1 ? '' : 's'} (${[...new Set(wakes.map((e) => e.type))].join(', ')})`;
-    const body = [
-      `Hub ${this.id}, events #${batch[0].id}-#${batch.at(-1).id}.`,
-      batch.length > shown.length ? `(${batch.length - shown.length} earlier events not shown)` : null,
-      ...shown.map((e) => formatEvent(e)),
-      '',
-      `Full detail: mist events ${this.id} --since ${batch[0].id - 1} --json`,
-    ].filter((l) => l !== null).join('\n') + '\n';
-    const ok = await runCommand(this.meta.notify, body, {
-      MIST_HUB: this.id, MIST_TITLE: title, MIST_FIRST: String(batch[0].id), MIST_LAST: String(batch.at(-1).id),
+    const ok = await runCommand(this.meta.notify, JSON.stringify(batch), {
+      MIST_HUB: this.id, MIST_FIRST: String(batch[0].id), MIST_LAST: String(batch.at(-1).id),
     });
     s.running = false;
     if (ok) {
@@ -469,6 +461,21 @@ export class Hub {
     w?.terminate();
     // 4403 tells a tab to stop reconnecting: only for a deleted hub, never a host restart.
     if (evict) for (const ep of this.endpoints.values()) ep.socket?.close(4403, 'hub deleted');
+  }
+}
+
+// Events with equal keys are the same kind of thing (the same error, one tab's messages
+// from one module, ...), so whoever reads a batch can fold them together.
+function groupKey(e) {
+  switch (e.type) {
+    case 'error': return `error|${e.source}|${e.module ?? ''}|${e.name}: ${e.message}`;
+    case 'message': return `message|${e.endpoint}|${e.module ?? ''}`;
+    case 'notify': return `notify|${e.module ?? ''}|${e.title}`;
+    case 'code.pushed': return `code|${e.target}|${e.name}`;
+    case 'code.removed': return `code|${e.target}|${e.module}`;
+    case 'endpoint.unresponsive':
+    case 'endpoint.responsive': return `${e.type}|${e.endpoint}`;
+    default: return e.type;
   }
 }
 

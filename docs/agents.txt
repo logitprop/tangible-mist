@@ -10,8 +10,10 @@ over HTTP with the agent token from the host's state directory.
 
 THE LOOP
 
-1. You are woken with a batch of events from one hub, rendered one per line. Long
-   payloads may be cut in that text. The full events, as JSON:
+1. You are woken with a batch of events from one hub. What you see depends on the
+   notify command (the adapter): with examples/notify-budget.mjs, one line per event,
+   or, when the batch would overspend its character budget, one line per group of alike
+   events with a count and the latest one. The full events, as JSON, always:
        mist events <hub> --since <id> --json
 2. Look before acting:
        mist ls <hub>                       tabs, their modules and versions, failures
@@ -132,8 +134,10 @@ Logged without waking: endpoint.connected / disconnected, code.pushed / removed,
 *.responsive, backbone.restarted, send.dropped.
 
 Waking events are batched: delivered after 1.5 s of quiet, at most 8 s after the first.
-The notify command runs once per batch with the summary on stdin and MIST_HUB,
-MIST_TITLE, MIST_FIRST, MIST_LAST in its environment; the host retries it until it exits 0.
+The notify command runs once per batch with the events as a JSON array on stdin and
+MIST_HUB, MIST_FIRST, MIST_LAST in its environment; the host retries it until it exits 0.
+Each event has a `group` key; equal keys mean the same kind of thing. Budgets and
+folding belong to the notify command, not the host.
 
 A reloaded tab keeps its endpoint id (connected, not new). A newly opened tab is a new,
 empty endpoint: install its modules (or have the backbone do it in onJoin).

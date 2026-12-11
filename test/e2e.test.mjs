@@ -48,7 +48,7 @@ async function startHost() {
 before(async () => {
   await startHost();
   token = readFileSync(join(stateDir, 'agent-token'), 'utf8').trim();
-  await api('POST', '/api/hubs', { id: 'demo', notify: `cat >> '${sink}'; echo "--- $MIST_TITLE" >> '${sink}'` });
+  await api('POST', '/api/hubs', { id: 'demo', notify: `cat >> '${sink}'; echo >> '${sink}'` });
   browser = await chromium.launch();
 });
 
@@ -172,6 +172,7 @@ test('the loop: join, push, swap, message, errors, reload, hangs', async (t) => 
     const summary = await event((e) => e.type === 'error' && e.module === 'storm' && e.repeated, 'storm summary', 6000);
     const all = (await events()).filter((e) => e.type === 'error' && e.module === 'storm');
     assert.equal(all.length, 2);
+    assert.equal(all[0].group, all[1].group);
     assert.ok(summary.repeated > 5, `repeated ${summary.repeated}`);
     await api('DELETE', `/api/hubs/demo/${ep}/modules/storm`);
   });
@@ -252,8 +253,11 @@ test('the loop: join, push, swap, message, errors, reload, hangs', async (t) => 
   });
 
   await t.test('the agent was woken in batches, not once per event', async () => {
-    const batches = readFileSync(sink, 'utf8').split('\n--- ').length - 1;
+    const batches = readFileSync(sink, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     const wakeEvents = (await events()).filter((e) => e.wake).length;
-    assert.ok(batches < wakeEvents, `${batches} batches for ${wakeEvents} waking events`);
+    assert.ok(batches.length < wakeEvents, `${batches.length} batches for ${wakeEvents} waking events`);
+    assert.ok(batches.every((b) => Array.isArray(b) && b.every((e) => typeof e.group === 'string')));
+    const delivered = batches.flat().map((e) => e.id);
+    assert.deepEqual(delivered, [...new Set(delivered)], 'no event delivered twice');
   });
 });

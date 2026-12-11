@@ -112,10 +112,17 @@ Every hub keeps an event log (`mist events <hub>`). Events that wake the agent:
 logged without waking.
 
 Waking events are batched: delivery waits for 1.5 s of quiet, or at most 8 s. Then the
-hub's notify command runs once per batch with `/bin/sh -c`: a readable summary on stdin,
-and `MIST_HUB`, `MIST_TITLE`, `MIST_FIRST`, `MIST_LAST` set. It is retried with backoff
-until it exits 0. Any command that hands stdin to an agent works: one that posts to the
-agent's inbound-event endpoint, appends to a file it watches, or sends a message.
+hub's notify command runs once per batch with `/bin/sh -c`, with the undelivered events
+as a JSON array on stdin and `MIST_HUB`, `MIST_FIRST`, `MIST_LAST` set. It is retried with
+backoff until it exits 0. Every event carries a `group` key: equal keys mean the same
+kind of thing (the same error, one tab's messages from one module), so a command can
+fold them.
+
+How much of a batch reaches the agent, and when, is the command's business.
+`examples/notify-budget.mjs` keeps it under a character budget (a bucket that refills per
+second, with a flat fee per message for what the agent's harness adds), folds a batch
+into one line per group when it would overspend, and pipes the result to any command
+that wakes an agent.
 
 A burst of identical errors is reported as the first occurrence plus one count once the
 burst ends. A tab or backbone stuck in a loop can't report itself, so both send

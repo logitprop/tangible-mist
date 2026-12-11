@@ -1,6 +1,7 @@
-// One line per event (plus a short stack for errors), shared by wake messages and the CLI.
+// One line per event (plus a short stack for errors), for the CLI and for notify commands.
+// maxData cuts long payloads (messages, notify data); Infinity keeps them whole.
 
-export function formatEvent(e, { stackLines = 3 } = {}) {
+export function formatEvent(e, { stackLines = 3, maxData = 400 } = {}) {
   const t = new Date(e.ts).toTimeString().slice(0, 8);
   const who = e.endpoint ? `${e.endpoint}${e.identity ? ` ${brief(e.identity)}` : ''}` : e.source ?? '';
   const mod = e.module ? ` ${e.module}${e.version != null ? `@${e.version}` : ''}` : '';
@@ -10,8 +11,8 @@ export function formatEvent(e, { stackLines = 3 } = {}) {
       body = `${e.source}${mod} ${e.phase ?? ''} ${e.name}: ${e.message}`
         + (e.repeated ? ` (repeated ${e.repeated} more times over ${Math.round(e.overMs / 1000)}s)` : '');
       break;
-    case 'message': body = `from ${who}${mod}: ${brief(e.data, 400)}`; break;
-    case 'notify': body = `backbone${mod}: ${e.title}${e.data !== undefined ? ` ${brief(e.data, 400)}` : ''}`; break;
+    case 'message': body = `from ${who}${mod}: ${brief(e.data, maxData)}`; break;
+    case 'notify': body = `backbone${mod}: ${e.title}${e.data !== undefined ? ` ${brief(e.data, maxData)}` : ''}`; break;
     case 'endpoint.new':
     case 'endpoint.connected': body = `${who} ${brief(e.caps, 200)}`; break;
     case 'code.pushed': body = `${e.target} ${e.name}@${e.version} by ${e.by}`; break;
