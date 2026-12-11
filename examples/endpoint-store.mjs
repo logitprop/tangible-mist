@@ -1,11 +1,11 @@
 // A tab's state as an ordinary module. One JSON tree behind a deep Proxy: mutations
 // anywhere are noticed, batched per microtask, and reported to watchers. It is kept in
-// localStorage under the hub's name, so it outlives the tab, and parked on globalThis,
+// localStorage under the wisp's name, so it outlives the tab, and parked on globalThis,
 // so it survives its own swap and other modules can reach it. Push it before the
 // modules that use it.
 //
 //   const off = store.watch(render); ctx.cleanup(off);   store.state.count++
-//   mist eval <hub> <endpoint> 'return store.raw()'      the agent reading it
+//   mist eval <wisp> <endpoint> 'return store.raw()'      the agent reading it
 
 export default function mount(ctx) {
   const key = `store:${decodeURIComponent(location.pathname.split('/')[2])}`;
@@ -22,7 +22,7 @@ export default function mount(ctx) {
     clearTimeout(timer);
     timer = setTimeout(save, 200);
   });
-  // Another tab of this hub saved: take its copy, so neither overwrites the other with stale data.
+  // Another tab of this wisp saved: take its copy, so neither overwrites the other with stale data.
   ctx.listen(window, 'storage', (e) => {
     if (e.key !== key || !e.newValue) return;
     const s = globalThis.store.state;

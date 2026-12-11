@@ -10,14 +10,14 @@ over HTTP with the agent token from the host's state directory.
 
 THE LOOP
 
-1. You are woken with a batch of events from one hub. What you see depends on the
+1. You are woken with a batch of events from one wisp. What you see depends on the
    notify command (the adapter): with examples/notify-budget.mjs, one line per event,
    or, when the batch would overspend its character budget, one line per group of alike
    events with a count and the latest one. The full events, as JSON, always:
-       mist events <hub> --since <id> --json
+       mist events <wisp> --since <id> --json
 2. Look before acting:
-       mist ls <hub>                       tabs, their modules and versions, failures
-       mist eval <hub> <endpoint> '<js>'   run code in a tab and get the result back
+       mist ls <wisp>                       tabs, their modules and versions, failures
+       mist eval <wisp> <endpoint> '<js>'   run code in a tab and get the result back
 3. Act: push or remove modules, or answer through whatever the page offers (if a chat
    module keeps its messages in a store, you answer by writing into that store with
    eval).
@@ -31,28 +31,28 @@ Use notify (backbone) only for what needs judgement.
 COMMANDS
 
   mist serve                                   run the host
-  mist hubs                                    every hub, as JSON
-  mist hub <hub> [--notify <sh>]               create a hub
-  mist notify <hub> <sh>|off                   change the command that wakes you
-  mist delete <hub>                            close a hub and delete everything in it
-  mist app <hub> [--name <n>] [--color <css>] [--icon <file.svg>]
-                                               how the hub looks installed as an app (each
-                                               hub is its own app; a launch is a new tab)
-  mist invite <hub> [--name <n>] [--identity <json>] [--ttl 7d]
+  mist wisps                                    every wisp, as JSON
+  mist wisp <wisp> [--notify <sh>]               create a wisp
+  mist notify <wisp> <sh>|off                   change the command that wakes you
+  mist delete <wisp>                            close a wisp and delete everything in it
+  mist app <wisp> [--name <n>] [--color <css>] [--icon <file.svg>]
+                                               how the wisp looks installed as an app (each
+                                               wisp is its own app; a launch is a new tab)
+  mist invite <wisp> [--name <n>] [--identity <json>] [--ttl 7d]
                                                a single-use join link for a person
-  mist ls <hub>                                overview
-  mist push <hub> <target> <module> [file]     install or swap a module (stdin if no file)
-  mist rm <hub> <target> <module>              remove a module
-  mist code <hub> <target> <module> [--version <n>]
+  mist ls <wisp>                                overview
+  mist push <wisp> <target> <module> [file]     install or swap a module (stdin if no file)
+  mist rm <wisp> <target> <module>              remove a module
+  mist code <wisp> <target> <module> [--version <n>]
                                                print a module's code, any version
-  mist eval <hub> <target> [code]              run code once; `ctx` is in scope; return a
+  mist eval <wisp> <target> [code]              run code once; `ctx` is in scope; return a
                                                value to see it (JSON; an Element comes
                                                back as its outerHTML); 10 s timeout
-  mist restart <hub> <target>                  restart the backbone / reload a tab
-  mist events <hub> [--since <id>] [--wait <s>] [--json]
+  mist restart <wisp> <target>                  restart the backbone / reload a tab
+  mist events <wisp> [--since <id>] [--wait <s>] [--json]
 
   <target> is "backbone", an endpoint id (e.g. e778xys), or "all" (every endpoint the
-  hub knows, connected or not; endpoints that join later get nothing).
+  wisp knows, connected or not; endpoints that join later get nothing).
 
 
 WHAT IS FIXED AND WHAT IS YOURS
@@ -62,7 +62,7 @@ Fixed (the wrapper; you cannot push over it): the host, the tab wrapper
 and swap your code, report errors, send heartbeats and run your eval. They keep no
 application state and own none of your DOM.
 
-Yours: every module. A hub has one backbone (a worker thread on the host) and any number
+Yours: every module. A wisp has one backbone (a worker thread on the host) and any number
 of endpoints (tabs). Each runs its own set of modules; two tabs may run entirely
 different code.
 
@@ -97,13 +97,13 @@ Endpoint ctx:
   cleanup(fn)
 
 Backbone ctx:
-  hub, dir (a directory for the hub's own files), handoff, module,
+  wisp, dir (a directory for the wisp's own files), handoff, module,
   onMessage(fn(data, from))  from = {endpoint, identity, module}
   onJoin(fn(e)), onLeave(fn(e))   e = {id, identity, caps, modules, isNew}
   send(endpointId, data, toModule?), broadcast(data, toModule?)
   push(endpointId, name, code)    install code in a tab, without you
   code(name, version)        an endpoint module's code, from disk
-  endpoints()                every endpoint the hub knows
+  endpoints()                every endpoint the wisp knows
   notify(title, data)        wake the agent
   cleanup(fn)
   With no onMessage handler installed, endpoint messages reach you as `message` events.
@@ -120,12 +120,12 @@ Constraints of the browser:
 
 STATE
 
-The framework keeps none. Decide per hub where data lives:
+The framework keeps none. Decide per wisp where data lives:
 - in the tab only (module variables; lost on reload),
 - in the tab's storage: examples/endpoint-store.mjs is a reactive JSON store on
-  globalThis, kept in localStorage under the hub's name, shared between open tabs,
+  globalThis, kept in localStorage under the wisp's name, shared between open tabs,
 - with the backbone (in memory, or in files under ctx.dir), which survives tabs.
-Read anything with eval, e.g. mist eval <hub> <ep> 'return store.raw()'. Eval needs the
+Read anything with eval, e.g. mist eval <wisp> <ep> 'return store.raw()'. Eval needs the
 tab connected and responsive.
 
 
@@ -138,7 +138,7 @@ Logged without waking: endpoint.connected / disconnected, code.pushed / removed,
 
 Waking events are batched: delivered after 1.5 s of quiet, at most 8 s after the first.
 The notify command runs once per batch with the events as a JSON array on stdin and
-MIST_HUB, MIST_FIRST, MIST_LAST in its environment; the host retries it until it exits 0.
+MIST_WISP, MIST_FIRST, MIST_LAST in its environment; the host retries it until it exits 0.
 Each event has a `group` key; equal keys mean the same kind of thing. Budgets and
 folding belong to the notify command, not the host.
 
@@ -155,15 +155,15 @@ ERRORS AND HANGS
 - Identical errors close together arrive as the first one plus one summary with a count.
 - A module whose import fails keeps its previous version running. A module whose mount
   throws is not rolled back; mist ls shows it FAILED. Fix forward, migrate, or push an
-  older version: mist code <hub> <target> <m> --version <n> | mist push <hub> <target> <m>
+  older version: mist code <wisp> <target> <m> --version <n> | mist push <wisp> <target> <m>
 - A tab or backbone stuck in a loop cannot report itself; the host notices the missing
   heartbeats (endpoint.unresponsive after 8 s, backbone.unresponsive after 5 s). The
-  backbone can be restarted (mist restart <hub> backbone); a stuck tab only by its person.
+  backbone can be restarted (mist restart <wisp> backbone); a stuck tab only by its person.
 
 
 PEOPLE
 
 mist invite gives a link that works once. Opening it shows a Join button; the click
-redeems it and sets a cookie for that hub. Give each person their own link, with an
+redeems it and sets a cookie for that wisp. Give each person their own link, with an
 identity (--name or --identity) that then comes with every event from their tabs.
-People can run the hub's code and send events, nothing else.
+People can run the wisp's code and send events, nothing else.

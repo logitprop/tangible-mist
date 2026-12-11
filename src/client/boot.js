@@ -5,8 +5,8 @@
 // to it.
 import { createErrorReporter, describeError } from '/_/errors.mjs';
 
-const hub = decodeURIComponent(location.pathname.split('/')[2]);
-const endpointKey = `mist:endpoint:${hub}`;
+const wisp = decodeURIComponent(location.pathname.split('/')[2]);
+const endpointKey = `mist:endpoint:${wisp}`;
 const modules = new Map();
 const urlToModule = new Map();
 const handlers = new Set();
@@ -39,7 +39,7 @@ function send(msg) {
 }
 
 function connect() {
-  const url = new URL(`/h/${encodeURIComponent(hub)}/ws`, location.href);
+  const url = new URL(`/w/${encodeURIComponent(wisp)}/ws`, location.href);
   url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
   chrome.status('connecting');
   ws = new WebSocket(url);

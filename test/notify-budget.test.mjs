@@ -10,7 +10,7 @@ const out = join(dir, 'out.txt');
 const sink = `printf '%s\\n' "$MIST_TITLE" > '${out}'; cat >> '${out}'`;
 const run = (events, args, cmd = sink) => spawnSync(process.execPath,
   ['examples/notify-budget.mjs', '--state', join(dir, 'state'), ...args, '--', cmd],
-  { input: JSON.stringify(events), env: { ...process.env, MIST_HUB: 'h' }, encoding: 'utf8' });
+  { input: JSON.stringify(events), env: { ...process.env, MIST_WISP: 'h' }, encoding: 'utf8' });
 const msg = (id, say) => ({ id, ts: new Date().toISOString(), type: 'notify', wake: true, module: 'relay', title: 'Bo via chat', data: { say }, group: 'notify|relay|Bo via chat' });
 const bucket = () => JSON.parse(readFileSync(join(dir, 'state', 'h', 'bucket.json'), 'utf8'));
 

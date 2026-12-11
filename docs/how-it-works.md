@@ -36,7 +36,7 @@ flowchart LR
 
 - **The host** is the only fixed part. It passes code down to tabs, passes events up to
   the agent, and catches errors. It keeps none of the app's data.
-- **The backbone** is the agent's code on the server side: one per hub. It hears from
+- **The backbone** is the agent's code on the server side: one per wisp. It hears from
   every tab and decides what is worth waking the agent for.
 - **Tabs** start empty. Each runs whatever modules the agent (or the backbone) gave it.
 - **The agent** isn't inside any of this. It is woken by events and acts with the `mist`
@@ -122,7 +122,7 @@ sequenceDiagram
   P->>Host: opens it: just a Join button
   Note over P,Host: link previews only see the button,<br/>so they can't use the link up
   P->>Host: clicks Join
-  Host-->>P: their own cookie for this hub
+  Host-->>P: their own cookie for this wisp
   P->>Host: tab connects, empty
   Host->>Agent: wake: "Bo joined"
 ```
@@ -130,7 +130,7 @@ sequenceDiagram
 ## Where data lives
 
 The framework keeps none of it. Each app decides: in the tab only, in the browser's
-storage (the example store keeps a hub's data in `localStorage`, shared between your open
+storage (the example store keeps a wisp's data in `localStorage`, shared between your open
 tabs), or with the backbone on the server. The agent can look at any of it while a tab is
 open.
 

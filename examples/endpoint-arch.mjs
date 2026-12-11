@@ -1,7 +1,7 @@
 const NS = 'http://www.w3.org/2000/svg';
 const COLORS = { code: '#2a6fdb', message: '#1e9e5a', state: '#8e44ad', error: '#d93025' };
 
-// A live diagram of the hub. Needs the relay backbone module for its data.
+// A live diagram of the wisp. Needs the relay backbone module for its data.
 export default function mount(ctx) {
   const S = (tag, attrs = {}, parent) => {
     const n = document.createElementNS(NS, tag);
@@ -24,7 +24,7 @@ export default function mount(ctx) {
   wrap.innerHTML = `
     <div style="display:flex;align-items:baseline;gap:14px;flex-wrap:wrap">
       <h2 style="margin:0;font-size:19px;font-weight:600">How this page is wired</h2>
-      <span style="opacity:.65">live: the boxes read the hub's real modules, the dots are real traffic</span>
+      <span style="opacity:.65">live: the boxes read the wisp's real modules, the dots are real traffic</span>
       <button style="margin-left:auto;font:inherit;padding:3px 10px">throw a test error</button>
     </div>
     <div class="legend" style="display:flex;gap:16px;margin:6px 0 2px;opacity:.85"></div>`;

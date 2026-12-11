@@ -11,8 +11,8 @@ export const config = {
   bind: process.env.MIST_BIND ?? '127.0.0.1',
   publicUrl: (process.env.MIST_PUBLIC_URL ?? `http://127.0.0.1:${port}`).replace(/\/$/, ''),
   apiUrl: (process.env.MIST_URL ?? `http://127.0.0.1:${port}`).replace(/\/$/, ''),
-  // Who may show a hub in a frame: the hub itself, and pages on this machine's loopback
-  // (an agent harness's viewer, for one). Anything else could frame a joined hub and
+  // Who may show a wisp in a frame: the wisp itself, and pages on this machine's loopback
+  // (an agent harness's viewer, for one). Anything else could frame a joined wisp and
   // steer clicks into it.
   frameAncestors: process.env.MIST_FRAME_ANCESTORS ?? "'self' http://127.0.0.1:* http://localhost:*",
 };

@@ -8,6 +8,9 @@ reshapes itself into whatever is needed.
 The agent lives outside, in whatever harness it runs in. All it needs is a way to be
 woken by an inbound event and a shell to run `mist`.
 
+One live UI is a **wisp**: its backbone, its tabs, its event log and the people invited
+to it. A host runs any number of wisps.
+
 - **[How it works](docs/how-it-works.md)**: the same, in pictures.
 - **[agents.txt](docs/agents.txt)**: plain-text guide for the agent that drives it.
 - **[Waking Claude Code or Codex](docs/harnesses.md)**: routes for the notify command, dated.
@@ -21,11 +24,11 @@ woken by an inbound event and a shell to run `mist`.
 ```
 
 - **Host**: the fixed framework: HTTP server, sockets, event log, capability links.
-- **Backbone**: one per hub, a worker thread running the agent's backbone modules. It
+- **Backbone**: one per wisp, a worker thread running the agent's backbone modules. It
   receives messages from endpoints, sends messages and code to them, and decides what
   reaches the agent.
 - **Endpoints**: browser tabs. Each starts empty, gets its own code, and can message
-  the backbone. A phone and a laptop in the same hub can run entirely different modules.
+  the backbone. A phone and a laptop in the same wisp can run entirely different modules.
 - **The wrapper** (host, `src/client/boot.js`, `src/host/backbone-runtime.mjs`) loads and
   swaps code, captures errors, sends heartbeats and runs the agent's eval. `mist push`
   cannot reach it; changing it means changing this repository and restarting.
@@ -45,7 +48,7 @@ older version (`mist code … --version n`).
 ```sh
 pnpm install
 node bin/mist.mjs serve &                          # http://127.0.0.1:5281
-node bin/mist.mjs hub demo --notify 'cat >> /tmp/demo-events.txt'
+node bin/mist.mjs wisp demo --notify 'cat >> /tmp/demo-events.txt'
 node bin/mist.mjs invite demo --name Alice          # single-use link; open it, click Join
 node bin/mist.mjs ls demo                           # find the endpoint id
 node bin/mist.mjs push demo <endpoint> hello hello.mjs
@@ -84,8 +87,8 @@ reported to the agent and noted in the corner of the page.
 
 Data that should outlive a reload lives outside modules altogether.
 `examples/endpoint-store.mjs` is one way: a reactive JSON store on `globalThis`, kept in
-`localStorage` under the hub's name, so it outlives the tab, and shared between open tabs
-of the same hub.
+`localStorage` under the wisp's name, so it outlives the tab, and shared between open tabs
+of the same wisp.
 
 ```js
 // backbone module
@@ -98,7 +101,7 @@ export default function mount(ctx) {
 Backbone `ctx`: `onMessage(fn(data, from))`, `onJoin`, `onLeave`,
 `send(endpointId, data)`, `broadcast(data)`, `push(endpointId, name, code)`,
 `code(name, version)`, `endpoints()`, `notify(title, data)` (wakes the agent),
-`dir` (a directory for the hub's own files), `handoff`, `module`, `cleanup`. Their
+`dir` (a directory for the wisp's own files), `handoff`, `module`, `cleanup`. Their
 cleanup gets `'swap'` or `'remove'` too. With no `onMessage` handler
 installed, endpoint messages go to the agent as they are.
 
@@ -107,14 +110,14 @@ any URL (for example `https://esm.sh/d3`).
 
 ## Events
 
-Every hub keeps an event log (`mist events <hub>`). Events that wake the agent:
+Every wisp keeps an event log (`mist events <wisp>`). Events that wake the agent:
 `endpoint.new`, `error`, `message`, `notify`, `backbone.unresponsive`,
 `endpoint.unresponsive`, `backbone.exited`. Connects, disconnects and code pushes are
 logged without waking.
 
 Waking events are batched: delivery waits for 1.5 s of quiet, or at most 8 s. Then the
-hub's notify command runs once per batch with `/bin/sh -c`, with the undelivered events
-as a JSON array on stdin and `MIST_HUB`, `MIST_FIRST`, `MIST_LAST` set. It is retried with
+wisp's notify command runs once per batch with `/bin/sh -c`, with the undelivered events
+as a JSON array on stdin and `MIST_WISP`, `MIST_FIRST`, `MIST_LAST` set. It is retried with
 backoff until it exits 0. Every event carries a `group` key: equal keys mean the same
 kind of thing (the same error, one tab's messages from one module), so a command can
 fold them.
@@ -135,17 +138,17 @@ heartbeats and the host reports the silence.
 - People join through single-use invite links carrying an identity
   (`mist invite demo --identity '{"name":"Bo"}'`). Opening a link only shows a Join
   button; the click redeems it. Link previews fetch URLs and would otherwise burn it.
-- A joined browser can run the hub's code and send events, nothing else. Sockets from
+- A joined browser can run the wisp's code and send events, nothing else. Sockets from
   other origins are refused.
-- Opening an invite link of a hub this browser has already joined leads to the hub.
-- Only the hub itself and pages on the host's loopback may show a hub in a frame
-  (`MIST_FRAME_ANCESTORS` changes that), so a hub can live in an agent harness's viewer.
+- Opening an invite link of a wisp this browser has already joined leads to the wisp.
+- Only the wisp itself and pages on the host's loopback may show a wisp in a frame
+  (`MIST_FRAME_ANCESTORS` changes that), so a wisp can live in an agent harness's viewer.
   Over HTTPS the cookie is `SameSite=None; Secure; Partitioned`: it works in such a
   frame, and the framed login is separate from the browser's own tabs.
 
-## Installing a hub as an app
+## Installing a wisp as an app
 
-Every hub has its own web app manifest, scoped to the hub's path, so each hub installs as
+Every wisp has its own web app manifest, scoped to the wisp's path, so each wisp installs as
 a separate app with its own window, name and icon (Chrome and Edge install it; Safari adds
 it to the Dock; Firefox needs an extension). The agent sets how it looks:
 
@@ -163,7 +166,7 @@ browser.
 that use it:
 
 ```sh
-mist push demo backbone relay examples/backbone-relay.mjs     # forwards chat, shares the hub's layout
+mist push demo backbone relay examples/backbone-relay.mjs     # forwards chat, shares the wisp's layout
 mist push demo <endpoint> store examples/endpoint-store.mjs
 mist push demo <endpoint> arch examples/endpoint-arch.mjs     # live diagram; the dots are real traffic
 mist push demo <endpoint> anatomy examples/endpoint-anatomy.mjs   # what a swap does, step by step

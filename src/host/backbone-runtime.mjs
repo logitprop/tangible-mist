@@ -1,4 +1,4 @@
-// The backbone's wrapper, run in a worker thread per hub. Framework code: it loads the
+// The backbone's wrapper, run in a worker thread per wisp. Framework code: it loads the
 // agent's backbone modules and reports errors straight to the host over its own channel,
 // never through agent code. It keeps no application state; ctx.dir is a directory the
 // modules may persist into.
@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createErrorReporter, describeError } from '../shared/errors.mjs';
 
-const { hub, codeDir, dataDir } = workerData;
+const { wisp, codeDir, dataDir } = workerData;
 const post = (m) => parentPort.postMessage(m);
 const modules = new Map();
 const handlers = { message: new Set(), join: new Set(), leave: new Set() };
@@ -120,7 +120,7 @@ function makeCtx(inst, handoff, previous) {
     return off;
   };
   return {
-    hub,
+    wisp,
     dir: dataDir,
     handoff,
     module: { name: inst.name, version: inst.version, previous },
@@ -139,7 +139,7 @@ function makeCtx(inst, handoff, previous) {
 
 async function runEval({ id, code }) {
   try {
-    const value = await new AsyncFunction('ctx', code)({ hub, dir: dataDir, modules, endpoints, handlers });
+    const value = await new AsyncFunction('ctx', code)({ wisp, dir: dataDir, modules, endpoints, handlers });
     post({ t: 'eval.result', id, ok: true, value: toWire(value) });
   } catch (err) {
     post({ t: 'eval.result', id, ok: false, error: describeError(err) });

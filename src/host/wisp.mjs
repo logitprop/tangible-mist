@@ -1,4 +1,4 @@
-// A hub: one backbone (a worker running agent code) plus any number of endpoints
+// A wisp: one backbone (a worker running agent code) plus any number of endpoints
 // (browser tabs running agent code), an event log, and the capabilities to join it.
 import { Worker } from 'node:worker_threads';
 import { mkdirSync, readFileSync, writeFileSync, renameSync, appendFileSync, existsSync, readdirSync } from 'node:fs';
@@ -15,19 +15,19 @@ const EVAL_TIMEOUT_MS = 10000;
 const MAX_EVENTS_IN_MEMORY = 5000;
 export const NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
-export class Hub {
+export class Wisp {
   static create(root, id, { notify = null } = {}) {
     const dir = join(root, id);
     mkdirSync(dir, { recursive: true });
-    writeJson(join(dir, 'hub.json'), { id, created: new Date().toISOString(), notify, delivered: 0, next: { endpoint: {}, backbone: {} } });
-    return new Hub(root, id);
+    writeJson(join(dir, 'wisp.json'), { id, created: new Date().toISOString(), notify, delivered: 0, next: { endpoint: {}, backbone: {} } });
+    return new Wisp(root, id);
   }
 
   constructor(root, id) {
     this.id = id;
     this.dir = join(root, id);
     for (const d of ['endpoints', 'code/endpoint', 'code/backbone', 'data']) mkdirSync(join(this.dir, d), { recursive: true });
-    this.meta = readJson(join(this.dir, 'hub.json'));
+    this.meta = readJson(join(this.dir, 'wisp.json'));
     this.invites = readJson(join(this.dir, 'invites.json')) ?? {};
     this.sessions = readJson(join(this.dir, 'sessions.json')) ?? {};
     this.backbone = readJson(join(this.dir, 'backbone.json')) ?? { modules: [], status: {} };
@@ -61,7 +61,7 @@ export class Hub {
     this.saveTimers.set(key, setTimeout(() => {
       this.saveTimers.delete(key);
       if (ep) return writeJson(join(this.dir, 'endpoints', `${ep.id}.json`), persistable(ep));
-      writeJson(join(this.dir, `${what}.json`), { hub: this.meta, invites: this.invites, sessions: this.sessions, backbone: this.backbone }[what]);
+      writeJson(join(this.dir, `${what}.json`), { wisp: this.meta, invites: this.invites, sessions: this.sessions, backbone: this.backbone }[what]);
     }, 200));
   }
 
@@ -72,7 +72,7 @@ export class Hub {
         const ep = this.endpoints.get(key.slice(3));
         if (ep) writeJson(join(this.dir, 'endpoints', `${ep.id}.json`), persistable(ep));
       } else {
-        writeJson(join(this.dir, `${key}.json`), { hub: this.meta, invites: this.invites, sessions: this.sessions, backbone: this.backbone }[key]);
+        writeJson(join(this.dir, `${key}.json`), { wisp: this.meta, invites: this.invites, sessions: this.sessions, backbone: this.backbone }[key]);
       }
     }
     this.saveTimers.clear();
@@ -111,7 +111,7 @@ export class Hub {
     });
   }
 
-  // ---- waking the agent: batch, then run the hub's notify command once per batch, with the
+  // ---- waking the agent: batch, then run the wisp's notify command once per batch, with the
   // undelivered events as a JSON array on stdin. How much of that reaches the agent, and
   // how often, is the command's business.
 
@@ -132,12 +132,12 @@ export class Hub {
     if (!batch.some((e) => e.wake)) { s.firstPending = null; return; }
     s.running = true;
     const ok = await runCommand(this.meta.notify, JSON.stringify(batch), {
-      MIST_HUB: this.id, MIST_FIRST: String(batch[0].id), MIST_LAST: String(batch.at(-1).id),
+      MIST_WISP: this.id, MIST_FIRST: String(batch[0].id), MIST_LAST: String(batch.at(-1).id),
     });
     s.running = false;
     if (ok) {
       this.meta.delivered = batch.at(-1).id;
-      this.save('hub');
+      this.save('wisp');
       s.firstPending = null;
       s.failures = 0;
       if (s.again || this.eventsSince(this.meta.delivered).some((e) => e.wake)) { s.again = false; this.pokeNotifier(); }
@@ -154,7 +154,7 @@ export class Hub {
   startBackbone() {
     const w = new Worker(new URL('./backbone-runtime.mjs', import.meta.url), {
       workerData: {
-        hub: this.id,
+        wisp: this.id,
         codeDir: join(this.dir, 'code', 'backbone'),
         dataDir: join(this.dir, 'data'),
         modules: this.backbone.modules,
@@ -317,7 +317,7 @@ export class Hub {
     if (target === 'backbone') return null;
     if (target === 'all') return [...this.endpoints.values()];
     const ep = this.endpoints.get(target);
-    if (!ep) throw httpError(404, `no endpoint ${target} in hub ${this.id}`);
+    if (!ep) throw httpError(404, `no endpoint ${target} in wisp ${this.id}`);
     return [ep];
   }
 
@@ -327,7 +327,7 @@ export class Hub {
     const eps = this.targetsOf(target);
     const version = (this.meta.next[kind][name] ?? 0) + 1;
     this.meta.next[kind][name] = version;
-    this.save('hub');
+    this.save('wisp');
     mkdirSync(join(this.dir, 'code', kind, name), { recursive: true });
     writeFileSync(join(this.dir, 'code', kind, name, `${version}.mjs`), code);
     if (kind === 'backbone') {
@@ -459,8 +459,8 @@ export class Hub {
     const w = this.worker;
     this.worker = null;
     w?.terminate();
-    // 4403 tells a tab to stop reconnecting: only for a deleted hub, never a host restart.
-    if (evict) for (const ep of this.endpoints.values()) ep.socket?.close(4403, 'hub deleted');
+    // 4403 tells a tab to stop reconnecting: only for a deleted wisp, never a host restart.
+    if (evict) for (const ep of this.endpoints.values()) ep.socket?.close(4403, 'wisp deleted');
   }
 }
 

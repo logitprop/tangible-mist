@@ -24,8 +24,8 @@ const api = async (method, path, body) => {
   if (!res.ok) throw new Error(`${method} ${path}: ${res.status} ${t}`);
   return res.headers.get('content-type')?.includes('json') ? JSON.parse(t) : t;
 };
-const push = (target, name, code) => api('PUT', `/api/hubs/demo/${target}/modules/${name}`, code);
-const events = (since = 0) => api('GET', `/api/hubs/demo/events?since=${since}`);
+const push = (target, name, code) => api('PUT', `/api/wisps/demo/${target}/modules/${name}`, code);
+const events = (since = 0) => api('GET', `/api/wisps/demo/events?since=${since}`);
 const until = async (what, fn, ms = 5000) => {
   const end = Date.now() + ms;
   for (;;) {
@@ -48,7 +48,7 @@ async function startHost() {
 before(async () => {
   await startHost();
   token = readFileSync(join(stateDir, 'agent-token'), 'utf8').trim();
-  await api('POST', '/api/hubs', { id: 'demo', notify: `cat >> '${sink}'; echo >> '${sink}'` });
+  await api('POST', '/api/wisps', { id: 'demo', notify: `cat >> '${sink}'; echo >> '${sink}'` });
   browser = await chromium.launch();
 });
 
@@ -64,12 +64,12 @@ after(async () => {
 });
 
 async function join_(name) {
-  const { url } = await api('POST', '/api/hubs/demo/invites', { identity: { name } });
+  const { url } = await api('POST', '/api/wisps/demo/invites', { identity: { name } });
   const page = await browser.newPage();
   await page.goto(url);
   await page.goto(url);
   await page.getByRole('button', { name: 'Join' }).click();
-  await page.waitForURL(`${origin}/h/demo/`);
+  await page.waitForURL(`${origin}/w/demo/`);
   return { page, url };
 }
 
@@ -86,7 +86,7 @@ export default function mount(ctx) {
   render();
   return (why) => (why === 'swap' ? b : b.remove());
 }`;
-const count = async (ep) => (await api('POST', `/api/hubs/demo/${ep}/eval`, 'return store.raw().count')).value;
+const count = async (ep) => (await api('POST', `/api/wisps/demo/${ep}/eval`, 'return store.raw().count')).value;
 
 test('the loop: join, push, swap, message, errors, reload, hangs', async (t) => {
   const { page, url } = await join_('Guest');
@@ -96,12 +96,12 @@ test('the loop: join, push, swap, message, errors, reload, hangs', async (t) => 
     assert.equal(res.status, 410);
   });
 
-  await t.test('a used invite leads a joined browser to its hub; only local pages may frame it', async () => {
+  await t.test('a used invite leads a joined browser to its wisp; only local pages may frame it', async () => {
     const [c] = await page.context().cookies();
     const res = await fetch(url, { headers: { cookie: `mist=${c.value}` }, redirect: 'manual' });
     assert.equal(res.status, 303);
-    assert.equal(res.headers.get('location'), '/h/demo/');
-    const shell = await fetch(`${origin}/h/demo/`, { headers: { cookie: `mist=${c.value}` } });
+    assert.equal(res.headers.get('location'), '/w/demo/');
+    const shell = await fetch(`${origin}/w/demo/`, { headers: { cookie: `mist=${c.value}` } });
     assert.equal(shell.status, 200);
     assert.equal(shell.headers.get('content-security-policy'), "frame-ancestors 'self' http://127.0.0.1:* http://localhost:*");
     assert.match(c.sameSite, /Lax/, 'over plain HTTP the cookie stays SameSite=Lax');
@@ -128,9 +128,9 @@ test('the loop: join, push, swap, message, errors, reload, hangs', async (t) => 
   });
 
   await t.test('the host keeps no copy of a tab\'s state', async () => {
-    const res = await fetch(`${origin}/api/hubs/demo/${ep}/state`, { headers: { authorization: `Bearer ${token}` } });
+    const res = await fetch(`${origin}/api/wisps/demo/${ep}/state`, { headers: { authorization: `Bearer ${token}` } });
     assert.equal(res.status, 404);
-    const record = readFileSync(join(stateDir, 'hubs', 'demo', 'endpoints', `${ep}.json`), 'utf8');
+    const record = readFileSync(join(stateDir, 'wisps', 'demo', 'endpoints', `${ep}.json`), 'utf8');
     assert.doesNotMatch(record, /"count"/);
   });
 
@@ -153,7 +153,7 @@ test('the loop: join, push, swap, message, errors, reload, hangs', async (t) => 
     }`);
     await until('handoff', async () => (await page.locator('#kept').textContent().catch(() => '')) === 'v2 got from v1 after v1');
     assert.equal(await page.locator('#kept').count(), 1);
-    await api('DELETE', `/api/hubs/demo/${ep}/modules/kept`);
+    await api('DELETE', `/api/wisps/demo/${ep}/modules/kept`);
     await until('removed', async () => (await page.locator('#kept').count()) === 0);
   });
 
@@ -166,10 +166,10 @@ test('the loop: join, push, swap, message, errors, reload, hangs', async (t) => 
     await push('backbone', 'tally', code);
     await push('backbone', 'tally', code);
     await until('backbone handoff', async () => {
-      const r = await api('POST', '/api/hubs/demo/backbone/eval', 'return globalThis.handed');
+      const r = await api('POST', '/api/wisps/demo/backbone/eval', 'return globalThis.handed');
       return r.value?.n === 2 && r.value.previous === 1;
     });
-    await api('DELETE', '/api/hubs/demo/backbone/modules/tally');
+    await api('DELETE', '/api/wisps/demo/backbone/modules/tally');
   });
 
   await t.test('a failing mount is reported with its module and noted in the wrapper\'s corner', async () => {
@@ -189,21 +189,21 @@ test('the loop: join, push, swap, message, errors, reload, hangs', async (t) => 
     assert.equal(all.length, 2);
     assert.equal(all[0].group, all[1].group);
     assert.ok(summary.repeated > 5, `repeated ${summary.repeated}`);
-    await api('DELETE', `/api/hubs/demo/${ep}/modules/storm`);
+    await api('DELETE', `/api/wisps/demo/${ep}/modules/storm`);
   });
 
   await t.test('reload: the host rebuilds the code, the store module restores its state', async () => {
     await page.reload();
     await until('rebuilt', async () => (await page.locator('#counter').textContent().catch(() => '')) === 'Clicks: 2');
-    const o = await api('GET', '/api/hubs/demo');
+    const o = await api('GET', '/api/wisps/demo');
     assert.equal(o.endpoints.length, 1);
     assert.equal(o.endpoints[0].id, ep);
   });
 
   await t.test('the agent can write state and read the page by eval', async () => {
-    await api('POST', `/api/hubs/demo/${ep}/eval`, 'store.state.count = 40');
+    await api('POST', `/api/wisps/demo/${ep}/eval`, 'store.state.count = 40');
     await until('state set', async () => (await page.locator('#counter').textContent()) === 'Clicks: 40');
-    const r = await api('POST', `/api/hubs/demo/${ep}/eval`, `return document.querySelector('#counter').textContent`);
+    const r = await api('POST', `/api/wisps/demo/${ep}/eval`, `return document.querySelector('#counter').textContent`);
     assert.deepEqual(r, { ok: true, value: 'Clicks: 40' });
   });
 
@@ -217,19 +217,19 @@ test('the loop: join, push, swap, message, errors, reload, hangs', async (t) => 
   await t.test('a socket from another origin is refused even with the cookie', async () => {
     const [c] = await page.context().cookies();
     const code = await new Promise((resolve) => {
-      const ws = new WebSocket(`ws://127.0.0.1:${port}/h/demo/ws`, { headers: { cookie: `mist=${c.value}`, origin: 'https://evil.example' } });
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/w/demo/ws`, { headers: { cookie: `mist=${c.value}`, origin: 'https://evil.example' } });
       ws.on('unexpected-response', (_, res) => resolve(res.statusCode));
       ws.on('open', () => resolve('open'));
     });
     assert.equal(code, 403);
   });
 
-  await t.test('each hub installs as its own app', async () => {
-    const m = await (await fetch(`${origin}/h/demo/manifest.webmanifest`)).json();
-    assert.deepEqual([m.id, m.scope, m.start_url], ['/h/demo/', '/h/demo/', '/h/demo/']);
-    assert.equal((await fetch(`${origin}/h/demo/icon.svg`)).headers.get('content-type'), 'image/svg+xml');
-    await api('PATCH', '/api/hubs/demo', { app: { name: 'Demo app', color: '#123456' } });
-    assert.equal((await (await fetch(`${origin}/h/demo/manifest.webmanifest`)).json()).name, 'Demo app');
+  await t.test('each wisp installs as its own app', async () => {
+    const m = await (await fetch(`${origin}/w/demo/manifest.webmanifest`)).json();
+    assert.deepEqual([m.id, m.scope, m.start_url], ['/w/demo/', '/w/demo/', '/w/demo/']);
+    assert.equal((await fetch(`${origin}/w/demo/icon.svg`)).headers.get('content-type'), 'image/svg+xml');
+    await api('PATCH', '/api/wisps/demo', { app: { name: 'Demo app', color: '#123456' } });
+    assert.equal((await (await fetch(`${origin}/w/demo/manifest.webmanifest`)).json()).name, 'Demo app');
     const cdp = await page.context().newCDPSession(page);
     const { installabilityErrors } = await cdp.send('Page.getInstallabilityErrors');
     // Playwright's contexts are private windows; that is the test's doing, not the page's.
@@ -244,38 +244,38 @@ test('the loop: join, push, swap, message, errors, reload, hangs', async (t) => 
     await startHost();
     await page.locator('mist-chrome .dot.connected').waitFor({ state: 'attached', timeout: 15000 });
     assert.equal(await page.locator('#counter').textContent(), 'Clicks: 40');
-    const o = await api('GET', '/api/hubs/demo');
+    const o = await api('GET', '/api/wisps/demo');
     assert.equal(o.endpoints.find((e) => e.id === ep).connected, true);
     await page.locator('#counter').click();
     await until('state after restart', async () => (await count(ep)) === 41);
   });
 
-  await t.test('deleting a hub disconnects its tabs for good', async () => {
-    await api('POST', '/api/hubs', { id: 'gone' });
-    const { url } = await api('POST', '/api/hubs/gone/invites', {});
+  await t.test('deleting a wisp disconnects its tabs for good', async () => {
+    await api('POST', '/api/wisps', { id: 'gone' });
+    const { url } = await api('POST', '/api/wisps/gone/invites', {});
     const p3 = await browser.newPage();
     await p3.goto(url);
     await p3.getByRole('button', { name: 'Join' }).click();
     await p3.locator('mist-chrome .dot.connected').waitFor({ state: 'attached' });
-    await api('DELETE', '/api/hubs/gone');
+    await api('DELETE', '/api/wisps/gone');
     await p3.locator('mist-chrome .dot.disconnected').waitFor({ state: 'attached' });
     await new Promise((r) => setTimeout(r, 1500));
     assert.equal(await p3.locator('mist-chrome .dot.disconnected').count(), 1);
-    assert.equal((await fetch(`${origin}/h/gone/`)).status, 404);
+    assert.equal((await fetch(`${origin}/w/gone/`)).status, 404);
     await p3.close();
   });
 
   await t.test('a hung backbone is reported, and restarting it brings it back', async () => {
-    const hang = api('POST', '/api/hubs/demo/backbone/eval', 'while (true) {}');
+    const hang = api('POST', '/api/wisps/demo/backbone/eval', 'while (true) {}');
     await event((e) => e.type === 'backbone.unresponsive', 'backbone.unresponsive', 9000);
     assert.equal((await hang).ok, false);
-    await api('POST', '/api/hubs/demo/backbone/restart');
-    const r = await api('POST', '/api/hubs/demo/backbone/eval', 'return [...ctx.modules.keys()]');
+    await api('POST', '/api/wisps/demo/backbone/restart');
+    const r = await api('POST', '/api/wisps/demo/backbone/eval', 'return [...ctx.modules.keys()]');
     assert.deepEqual(r.value, ['relay', 'greeter']);
   });
 
   await t.test('a hung endpoint is reported', async () => {
-    api('POST', `/api/hubs/demo/${ep}/eval`, 'while (true) {}').catch(() => {});
+    api('POST', `/api/wisps/demo/${ep}/eval`, 'while (true) {}').catch(() => {});
     await event((e) => e.type === 'endpoint.unresponsive' && e.endpoint === ep, 'endpoint.unresponsive', 12000);
   });
 

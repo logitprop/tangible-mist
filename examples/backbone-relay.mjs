@@ -1,4 +1,4 @@
-// Forwards what tabs say to the agent, and shares the hub's layout (which tabs, which
+// Forwards what tabs say to the agent, and shares the wisp's layout (which tabs, which
 // module versions) with every tab: on joins and leaves, on change, and on request.
 export default function mount(ctx) {
   const me = `${ctx.module.name}@${ctx.module.version}`;

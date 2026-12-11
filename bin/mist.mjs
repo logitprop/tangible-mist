@@ -7,24 +7,24 @@ import { formatEvent } from '../src/host/format.mjs';
 const USAGE = `mist — tangible mist: drive a live UI from an agent
 
   mist serve                                 run the host
-  mist hubs                                  list hubs
-  mist hub <hub> [--notify <sh>]             create a hub; <sh> is run with each batch of events on stdin
-  mist notify <hub> <sh>|off                 change how the agent is woken
-  mist delete <hub>                          close a hub and delete everything in it
-  mist app <hub> [--name <n>] [--color <css>] [--icon <file.svg>]
-                                             how the hub looks when installed as an app
-  mist invite <hub> [--name <n>] [--identity <json>] [--ttl <s|m|h|d>]
+  mist wisps                                  list wisps
+  mist wisp <wisp> [--notify <sh>]             create a wisp; <sh> is run with each batch of events on stdin
+  mist notify <wisp> <sh>|off                 change how the agent is woken
+  mist delete <wisp>                          close a wisp and delete everything in it
+  mist app <wisp> [--name <n>] [--color <css>] [--icon <file.svg>]
+                                             how the wisp looks when installed as an app
+  mist invite <wisp> [--name <n>] [--identity <json>] [--ttl <s|m|h|d>]
                                              single-use join link
-  mist ls <hub>                              backbone and endpoints, with module versions and status
-  mist push <hub> <target> <module> [file]   install or hot-swap a module (code from file or stdin)
-  mist rm <hub> <target> <module>            unmount and remove a module
-  mist code <hub> <target> <module> [--version <n>]
+  mist ls <wisp>                              backbone and endpoints, with module versions and status
+  mist push <wisp> <target> <module> [file]   install or hot-swap a module (code from file or stdin)
+  mist rm <wisp> <target> <module>            unmount and remove a module
+  mist code <wisp> <target> <module> [--version <n>]
                                              print a module's code (any earlier version too)
-  mist eval <hub> <target> [code]            run code there once (ctx in scope), print the result
-  mist restart <hub> <target>                restart the backbone, or reload an endpoint
-  mist events <hub> [--since <id>] [--wait <s>] [--json]
+  mist eval <wisp> <target> [code]            run code there once (ctx in scope), print the result
+  mist restart <wisp> <target>                restart the backbone, or reload an endpoint
+  mist events <wisp> [--since <id>] [--wait <s>] [--json]
 
-  <target> is "backbone", an endpoint id, or "all" (every endpoint the hub knows).
+  <target> is "backbone", an endpoint id, or "all" (every endpoint the wisp knows).
   Environment: MIST_URL (default ${config.apiUrl}), MIST_STATE (default ${config.stateDir})`;
 
 const [cmd, ...rest] = process.argv.slice(2);
@@ -44,28 +44,28 @@ async function main() {
       startServer();
       return;
     }
-    case 'hubs': return print(await call('GET', '/api/hubs'));
-    case 'hub': return print(await call('POST', '/api/hubs', { id: need(0, 'hub'), notify: flags.notify ?? null }));
+    case 'wisps': return print(await call('GET', '/api/wisps'));
+    case 'wisp': return print(await call('POST', '/api/wisps', { id: need(0, 'wisp'), notify: flags.notify ?? null }));
     case 'app': {
       const app = {};
       if (flags.name) app.name = flags.name;
       if (flags.color) app.color = flags.color;
       if (flags.icon) app.icon = readFileSync(flags.icon, 'utf8');
-      const r = await call('PATCH', `/api/hubs/${enc(need(0, 'hub'))}`, { app });
+      const r = await call('PATCH', `/api/wisps/${enc(need(0, 'wisp'))}`, { app });
       return print({ id: r.id, app: Object.keys(app) });
     }
-    case 'delete': return print(await call('DELETE', `/api/hubs/${enc(need(0, 'hub'))}`));
+    case 'delete': return print(await call('DELETE', `/api/wisps/${enc(need(0, 'wisp'))}`));
     case 'notify': {
       const v = need(1, 'command or off');
-      return print(await call('PATCH', `/api/hubs/${enc(need(0, 'hub'))}`, { notify: v === 'off' ? null : v }));
+      return print(await call('PATCH', `/api/wisps/${enc(need(0, 'wisp'))}`, { notify: v === 'off' ? null : v }));
     }
     case 'invite': {
       const identity = flags.identity ? JSON.parse(flags.identity) : flags.name ? { name: flags.name } : null;
-      const r = await call('POST', `/api/hubs/${enc(need(0, 'hub'))}/invites`, { identity, ttlSeconds: seconds(flags.ttl ?? '7d') });
+      const r = await call('POST', `/api/wisps/${enc(need(0, 'wisp'))}/invites`, { identity, ttlSeconds: seconds(flags.ttl ?? '7d') });
       console.log(r.url);
       return;
     }
-    case 'ls': return printOverview(await call('GET', `/api/hubs/${enc(need(0, 'hub'))}`));
+    case 'ls': return printOverview(await call('GET', `/api/wisps/${enc(need(0, 'wisp'))}`));
     case 'push': {
       const code = args[3] && args[3] !== '-' ? readFileSync(args[3], 'utf8') : readFileSync(0, 'utf8');
       return print(await call('PUT', `${base()}/modules/${enc(need(2, 'module'))}`, code));
@@ -90,7 +90,7 @@ async function main() {
       const q = new URLSearchParams();
       if (flags.since !== undefined) q.set('since', flags.since);
       if (flags.wait !== undefined) q.set('wait', flags.wait);
-      const evs = await call('GET', `/api/hubs/${enc(need(0, 'hub'))}/events?${q}`);
+      const evs = await call('GET', `/api/wisps/${enc(need(0, 'wisp'))}/events?${q}`);
       if (flags.json) return print(evs);
       for (const e of evs) console.log(formatEvent(e, { stackLines: 8 }));
       return;
@@ -107,7 +107,7 @@ async function main() {
 }
 
 function base() {
-  return `/api/hubs/${enc(need(0, 'hub'))}/${enc(need(1, 'target'))}`;
+  return `/api/wisps/${enc(need(0, 'wisp'))}/${enc(need(1, 'target'))}`;
 }
 
 async function call(method, path, body, { raw = false } = {}) {
@@ -134,7 +134,7 @@ function printOverview(h) {
   const mods = (ms) => ms.length
     ? ms.map((m) => `${m.name}@${m.version}${m.status && !m.status.ok ? ` FAILED(${m.status.phase})` : m.status ? '' : ' (not loaded yet)'}`).join(' ')
     : '(none)';
-  console.log(`hub ${h.id} · events up to #${h.lastEvent}, delivered to agent up to #${h.delivered} · notify: ${h.notify ?? 'off'}`);
+  console.log(`wisp ${h.id} · events up to #${h.lastEvent}, delivered to agent up to #${h.delivered} · notify: ${h.notify ?? 'off'}`);
   console.log(`backbone  ${h.backbone.running ? (h.backbone.responsive ? 'running' : 'UNRESPONSIVE') : 'NOT RUNNING'} · ${mods(h.backbone.modules)}`);
   for (const e of h.endpoints) {
     const state = e.connected ? (e.responsive ? 'connected' : 'UNRESPONSIVE') : `offline since ${e.lastSeen ?? '?'}`;

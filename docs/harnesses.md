@@ -4,7 +4,7 @@
 > here uses these routes day to day, so this page is not kept up to date: check it
 > against your versions. Only the Codex app-server route below was actually run.
 
-The host runs a hub's notify command once per batch of events, with the events as a JSON
+The host runs a wisp's notify command once per batch of events, with the events as a JSON
 array on stdin. Any route that turns that into a turn of an agent works; put
 `examples/notify-budget.mjs` in front of it to keep the text under a budget.
 
@@ -76,5 +76,5 @@ ws.on('open', async () => {
 - **Claude Code, live:** a channel (a small MCP server that pushes each batch into a
   running session). Channels are a research preview, and a custom one needs Claude Code's
   development-channels flag.
-- **Anything that can run a blocking command:** `mist events <hub> --since <id> --wait 300`
+- **Anything that can run a blocking command:** `mist events <wisp> --since <id> --wait 300`
   returns as soon as there is something new.
