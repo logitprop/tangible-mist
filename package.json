@@ -10,7 +10,7 @@
   },
   "scripts": {
     "serve": "node bin/mist.mjs serve",
-    "test": "node --test test/"
+    "test": "node --test --test-timeout=60000 --test-force-exit test/"
   },
   "engines": {
     "node": ">=22"

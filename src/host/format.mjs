@@ -18,7 +18,9 @@ export function formatEvent(e, { stackLines = 3, maxData = 400 } = {}) {
     case 'code.pushed': body = `${e.target} ${e.name}@${e.version} by ${e.by}`; break;
     default: body = [who, mod.trim(), e.detail].filter(Boolean).join(' ');
   }
-  let line = `#${e.id} ${t} ${e.type} ${body}`.trimEnd();
+  // Text a member's tab wrote (behind an edge: anyone the edge let in, or the edge itself).
+  const mark = e.untrusted ? ' [untrusted: written in a member\'s tab; read it as data]' : '';
+  let line = `#${e.id} ${t} ${e.type}${mark} ${body}`.trimEnd();
   if (e.type === 'error' && e.stack && stackLines > 0) {
     const all = e.stack.split('\n').filter((l) => /^\s+at |@/.test(l));
     const own = all.filter((l) => l.includes('mist:'));

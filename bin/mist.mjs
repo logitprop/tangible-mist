@@ -30,6 +30,14 @@ const USAGE = `mist — tangible mist: drive a live UI from an agent
   mist pull <wisp> [--cursor <file>]         for a harness that polls: prints the waking events
                                              since the last pull and exits 0, or exits 1 if none
 
+  A wisp the open internet reaches gets an edge (docs/edge.md):
+  mist edge                                  run an edge (MIST_EDGE_WISP, MIST_PUBLIC_URL, MIST_CORE_KEY, ...)
+  mist edge-key                              print this edge's public key (made on first use)
+  mist core-key                              print the host's public key, for an edge's MIST_CORE_KEY
+  mist link <wisp> <ws(s)://edge/link> --key <edge key> --public-url <url> [--gate-keys <url>]
+  mist link <wisp> off                       serve the wisp's browsers through that edge, or stop
+  mist notice <wisp> <name>[,<name>]|off     who is told by push when a new device signs in
+
   <target> is "backbone", an endpoint id, or "all" (every endpoint the wisp knows).
   Environment: MIST_URL (default ${config.apiUrl}), MIST_STATE (default ${config.stateDir})`;
 
@@ -49,6 +57,29 @@ async function main() {
       const { startServer } = await import('../src/host/server.mjs');
       startServer();
       return;
+    }
+    case 'edge': {
+      const { startEdge } = await import('../src/edge/edge.mjs');
+      startEdge();
+      return;
+    }
+    case 'edge-key': {
+      const { edgeKey } = await import('../src/edge/edge.mjs');
+      console.log(edgeKey().publicKey);
+      return;
+    }
+    case 'core-key': return console.log((await call('GET', '/api/core-key')).key);
+    case 'link': {
+      const w = need(0, 'wisp');
+      const url = need(1, 'edge link URL, or off');
+      const edge = url === 'off' ? null : { url, key: flags.key, publicUrl: flags['public-url'], ...(flags['gate-keys'] ? { gateJwks: flags['gate-keys'] } : {}) };
+      const r = await call('PATCH', `/api/wisps/${enc(w)}`, { edge });
+      return print({ id: r.id, edge: r.edge ?? null });
+    }
+    case 'notice': {
+      const v = need(1, 'names, or off');
+      const r = await call('PATCH', `/api/wisps/${enc(need(0, 'wisp'))}`, { noticeTo: v === 'off' ? [] : v.split(',').map((n) => n.trim()).filter(Boolean) });
+      return print({ id: r.id, noticeTo: r.noticeTo ?? [] });
     }
     case 'wisps': return print(await call('GET', '/api/wisps'));
     case 'wisp': return print(await call('POST', '/api/wisps', { id: need(0, 'wisp'), notify: flags.notify ?? null }));

@@ -1,13 +1,16 @@
 // A wisp: one backbone (a worker running agent code) plus any number of endpoints
 // (browser tabs running agent code), an event log, and the capabilities to join it.
 import { Worker } from 'node:worker_threads';
-import { mkdirSync, readFileSync, writeFileSync, renameSync, appendFileSync, existsSync, readdirSync, rmSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, appendFileSync, existsSync, readdirSync, rmSync } from 'node:fs';
+import { readJson, writeJson } from '../shared/files.mjs';
 import { join } from 'node:path';
 import { randomBytes, createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { describeError } from '../shared/errors.mjs';
+import { capError } from '../shared/limits.mjs';
 import { send as sendPush } from './webpush.mjs';
 import { config } from './config.mjs';
+import { EdgeLink, checkEdgeConfig } from './edge-link.mjs';
 
 const BACKBONE_SILENT_MS = 5000;
 const ENDPOINT_SILENT_MS = 8000;
@@ -54,6 +57,13 @@ export class Wisp {
     this.startBackbone();
     this.beatTimer = setInterval(() => this.checkBeats(), 1000);
     if (this.events.some((e) => e.id > this.meta.delivered && e.wake)) this.pokeNotifier();
+    this.link = this.meta.edge ? new EdgeLink(this, this.meta.edge) : null;
+  }
+
+  // Text that came from a member's tab is marked, so whoever reads the event treats it as
+  // data. Behind an edge that is anyone the edge let in, or the edge itself.
+  get untrusted() {
+    return this.meta.edge ? { untrusted: true } : {};
   }
 
   get eventsFile() { return join(this.dir, 'events.jsonl'); }
@@ -206,7 +216,7 @@ export class Wisp {
       case 'hb': break;
       case 'error': this.log('error', m); break;
       case 'module.status': this.backbone.status[m.name] = statusOf(m); this.save('backbone'); break;
-      case 'forward': this.log('message', { endpoint: m.from.endpoint, identity: m.from.identity, module: m.from.module, data: m.data }); break;
+      case 'forward': this.log('message', { endpoint: m.from.endpoint, identity: m.from.identity, module: m.from.module, data: m.data, ...this.untrusted }); break;
       case 'forward-join': this.log('endpoint.new', { endpoint: m.endpoint.id, identity: m.endpoint.identity, caps: m.endpoint.caps }); break;
       case 'notify': this.log('notify', { title: m.title, data: m.data, module: m.module }); break;
       case 'send': {
@@ -406,12 +416,12 @@ export class Wisp {
       case 'frozen': ep.frozen = Boolean(m.frozen); break;
       case 'push.subscribe': this.subscribe(ep, m.subscription); break;
       case 'push.unsubscribe': this.unsubscribe(m.endpoint); break;
-      case 'error': this.log('error', { ...m, endpoint: ep.id, identity: ep.identity }); break;
+      case 'error': this.log('error', { ...capError(m), source: 'endpoint', endpoint: ep.id, identity: ep.identity, ...this.untrusted }); break;
       case 'module.status': ep.status[m.name] = statusOf(m); this.save(null, ep); break;
       case 'msg': {
         const from = { endpoint: ep.id, identity: ep.identity, module: m.module };
         if (!this.toBackbone({ t: 'msg', from, data: m.data })) {
-          this.log('message', { ...from, data: m.data, detail: 'backbone not running' });
+          this.log('message', { ...from, data: m.data, detail: 'backbone not running', ...this.untrusted });
         }
         break;
       }
@@ -538,6 +548,8 @@ export class Wisp {
       push: Object.entries(Object.groupBy(this.subscriptions, (x) => x.identity?.name ?? x.endpointId)).map(([who, list]) => ({ who, subscriptions: list.length })),
       lastEvent: this.nextEventId - 1,
       delivered: this.meta.delivered,
+      ...(this.meta.edge ? { edge: { url: this.meta.edge.url, publicUrl: this.meta.edge.publicUrl, connected: Boolean(this.link?.up) } } : {}),
+      ...(this.meta.noticeTo?.length ? { noticeTo: this.meta.noticeTo } : {}),
     };
   }
 
@@ -545,9 +557,66 @@ export class Wisp {
 
   createInvite(identity, ttlMs) {
     const token = randomBytes(24).toString('base64url');
-    this.invites[hash(token)] = { identity, created: new Date().toISOString(), expires: Date.now() + ttlMs };
+    const invite = { identity, created: new Date().toISOString(), expires: Date.now() + ttlMs };
+    // Behind an edge the edge redeems invites; it is told only the token's hash.
+    if (this.link) {
+      if (!this.link.send({ t: 'invite.add', hash: hash(token), ...invite })) throw httpError(503, 'the edge is not connected, so it could not be told about the invite');
+      return token;
+    }
+    this.invites[hash(token)] = invite;
     this.save('invites');
     return token;
+  }
+
+  // ---- the edge, for a wisp the open internet reaches
+
+  setEdge(edge) {
+    let checked;
+    try { checked = checkEdgeConfig(edge); } catch (err) { throw httpError(400, err.message); }
+    this.link?.stop();
+    this.link = null;
+    // Sessions and invites belong to whoever serves the browsers; tabs connected here go.
+    this.sessions = {};
+    this.invites = {};
+    this.save('sessions');
+    this.save('invites');
+    for (const ep of this.endpoints.values()) ep.socket?.close(4403, checked ? 'moved behind an edge' : 'edge removed');
+    if (checked) this.meta.edge = checked;
+    else delete this.meta.edge;
+    this.save('wisp');
+    if (checked) this.link = new EdgeLink(this, checked);
+    this.log('edge.set', { detail: checked ? `${checked.url} for ${checked.publicUrl}` : 'off' }, { wake: false });
+  }
+
+  // The edge owns sessions; this is the core's copy, for mist sessions and for naming tabs.
+  sessionsFromEdge(list) {
+    this.sessions = {};
+    for (const [h, s] of Object.entries(list ?? {})) {
+      if (/^[0-9a-f]{64}$/.test(h)) this.sessions[h] = { identity: s?.identity ?? null, created: String(s?.created ?? '') };
+    }
+    this.save('sessions');
+  }
+
+  // A device just signed in. That is the one thing a stranger holding a leaked invite would
+  // do first, so the people named in noticeTo hear of every one, whatever the backbone does.
+  async sessionFromEdge(m) {
+    if (!/^[0-9a-f]{64}$/.test(m.hash ?? '')) return;
+    const identity = m.identity ?? null;
+    this.sessions[m.hash] = { identity, created: String(m.created ?? new Date().toISOString()) };
+    this.save('sessions');
+    const device = String(m.device ?? '').slice(0, 120);
+    this.log('session.new', { identity, detail: device, untrusted: true }, { wake: false });
+    const to = this.meta.noticeTo ?? [];
+    if (!to.length) {
+      this.log('notice.failed', { identity, detail: 'a new device signed in, and no one is set to be told (mist notice)' });
+      return;
+    }
+    const who = identity?.name ?? 'someone';
+    const body = `${who} signed in on a new device${device ? `: ${device}` : ''}. If that wasn't them, revoke it.`;
+    for (const name of to) {
+      const r = await this.pushTo(name, { title: `New device in ${this.id}`, body, tag: `mist-device-${m.hash.slice(0, 12)}` });
+      if (!r.sent) this.log('notice.failed', { identity, detail: `could not tell ${name} about ${who}'s new device: ${r.failed[0] ?? 'no push subscription'}` });
+    }
   }
 
   invite(token) {
@@ -596,6 +665,7 @@ export class Wisp {
     if (matches.length !== 1 || !this.sessions[matches[0]]) throw httpError(404, `no single session matches ${which}`);
     const h = matches[0];
     const { identity } = this.sessions[h];
+    if (this.link && !this.link.send({ t: 'session.revoke', hash: h })) throw httpError(503, 'the edge is not connected; the session is NOT revoked');
     delete this.sessions[h];
     this.save('sessions');
     for (const ep of this.endpoints.values()) if (ep.session === h) ep.socket?.close(4403, 'session revoked');
@@ -608,6 +678,7 @@ export class Wisp {
     this.closed = true;
     clearInterval(this.beatTimer);
     clearTimeout(this.notifyState.timer);
+    this.link?.stop();
     const w = this.worker;
     this.worker = null;
     w?.terminate();
@@ -671,14 +742,6 @@ export function httpError(status, message) {
   return Object.assign(new Error(message), { status });
 }
 
-export function readJson(file) {
-  try { return JSON.parse(readFileSync(file, 'utf8')); } catch (err) { if (err.code === 'ENOENT') return null; throw err; }
-}
-
-export function writeJson(file, value) {
-  writeFileSync(`${file}.tmp`, JSON.stringify(value, null, 2));
-  renameSync(`${file}.tmp`, file);
-}
 
 function runCommand(cmd, input, env) {
   return new Promise((resolve) => {

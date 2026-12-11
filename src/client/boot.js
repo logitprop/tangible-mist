@@ -106,6 +106,7 @@ function handle(msg) {
       pushReg?.pushManager.getSubscription().then((sub) => sub && send({ t: 'push.subscribe', subscription: sub.toJSON() })).catch(() => {});
       welcomed = true;
       retryMs = 500;
+      chrome.away(null);
       chrome.status('connected', `endpoint ${endpoint}`);
       for (const m of outbox.splice(0)) send(m);
       enqueue(async () => {
@@ -127,6 +128,8 @@ function handle(msg) {
       break;
     case 'eval': runEval(msg); break;
     case 'reload': location.reload(); break;
+    // Behind an edge whose core is away: what this tab sends is kept until it is back.
+    case 'away': chrome.away(String(msg.text ?? '')); chrome.status('away', 'waiting for the wisp to come back'); break;
     default: reportError(new Error(`unknown message type ${msg.t}`), { phase: 'framework' });
   }
 }
@@ -271,20 +274,26 @@ function makeChrome() {
   const shadow = host.attachShadow({ mode: 'open' });
   shadow.innerHTML = `<style>
     .dot{position:fixed;right:8px;bottom:8px;width:9px;height:9px;border-radius:50%;background:#aaa;z-index:2147483647;opacity:.8}
-    .dot.connected{background:#34a853}.dot.connecting{background:#f9ab00}.dot.disconnected{background:#999}
+    .dot.connected{background:#34a853}.dot.connecting{background:#f9ab00}.dot.disconnected{background:#999}.dot.away{background:#9aa0a6}
+    .away{position:fixed;left:50%;bottom:12px;transform:translateX(-50%);max-width:min(32rem,calc(100vw - 32px));z-index:2147483647;
+      font:14px/1.4 -apple-system,system-ui,sans-serif;color:#3c4043;background:#fff8e1;border:1px solid #f0d58c;
+      padding:8px 12px;border-radius:8px;box-shadow:0 1px 4px rgba(0,0,0,.12);white-space:pre-wrap}
+    .away[hidden]{display:none}
     .empty{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none;
       font:13px -apple-system,system-ui,sans-serif;color:#999}
     .failures{position:fixed;right:8px;bottom:24px;max-width:28rem;z-index:2147483647;display:flex;flex-direction:column;gap:4px}
     .failures div{font:12px/1.4 ui-monospace,monospace;color:#b3261e;background:#fff;border:1px dashed #b3261e;
       padding:5px 8px;border-radius:4px;white-space:pre-wrap;cursor:pointer}
-  </style><div class="empty">empty endpoint · waiting for code</div><div class="failures"></div>
+  </style><div class="empty">empty endpoint · waiting for code</div><div class="failures"></div><div class="away" hidden></div>
   <div class="dot" title="connecting"></div>`;
   document.documentElement.append(host);
   const dot = shadow.querySelector('.dot');
   const empty = shadow.querySelector('.empty');
   const failures = shadow.querySelector('.failures');
+  const awayNote = shadow.querySelector('.away');
   const shown = new Map();
   return {
+    away(text) { awayNote.textContent = text ?? ''; awayNote.hidden = !text; },
     status(s, detail = '') { dot.className = `dot ${s}`; dot.title = detail ? `${s} · ${detail}` : s; },
     empty(on) { empty.style.display = on ? 'flex' : 'none'; },
     failure(name, text) {
