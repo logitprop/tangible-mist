@@ -11,6 +11,8 @@ const USAGE = `mist — tangible mist: drive a live UI from an agent
   mist hub <hub> [--notify <sh>]             create a hub; <sh> is run with each batch of events on stdin
   mist notify <hub> <sh>|off                 change how the agent is woken
   mist delete <hub>                          close a hub and delete everything in it
+  mist app <hub> [--name <n>] [--color <css>] [--icon <file.svg>]
+                                             how the hub looks when installed as an app
   mist invite <hub> [--name <n>] [--identity <json>] [--ttl <s|m|h|d>]
                                              single-use join link
   mist ls <hub>                              backbone and endpoints, with module versions and status
@@ -44,6 +46,14 @@ async function main() {
     }
     case 'hubs': return print(await call('GET', '/api/hubs'));
     case 'hub': return print(await call('POST', '/api/hubs', { id: need(0, 'hub'), notify: flags.notify ?? null }));
+    case 'app': {
+      const app = {};
+      if (flags.name) app.name = flags.name;
+      if (flags.color) app.color = flags.color;
+      if (flags.icon) app.icon = readFileSync(flags.icon, 'utf8');
+      const r = await call('PATCH', `/api/hubs/${enc(need(0, 'hub'))}`, { app });
+      return print({ id: r.id, app: Object.keys(app) });
+    }
     case 'delete': return print(await call('DELETE', `/api/hubs/${enc(need(0, 'hub'))}`));
     case 'notify': {
       const v = need(1, 'command or off');

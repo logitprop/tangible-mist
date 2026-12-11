@@ -137,6 +137,20 @@ heartbeats and the host reports the silence.
 - A joined browser can run the hub's code and send events, nothing else. Sockets from
   other origins are refused.
 
+## Installing a hub as an app
+
+Every hub has its own web app manifest, scoped to the hub's path, so each hub installs as
+a separate app with its own window, name and icon (Chrome and Edge install it; Safari adds
+it to the Dock; Firefox needs an extension). The agent sets how it looks:
+
+```sh
+mist app piano --name "Piano practice" --color "#2a6fdb" --icon piano.svg
+```
+
+An installed app opens a new window, which is a new, empty endpoint: let the backbone set
+it up in `onJoin`, and keep what must outlive a window with the backbone, not in the
+browser.
+
 ## Examples
 
 `examples/` holds the modules of a first session. Push the store before the modules

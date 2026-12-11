@@ -54,7 +54,11 @@ before(async () => {
 
 after(async () => {
   await browser?.close();
-  host?.kill();
+  if (host && host.exitCode === null) {
+    const stopped = new Promise((resolve) => host.once('exit', resolve));
+    host.kill();
+    await stopped;
+  }
   if (process.env.MIST_E2E_KEEP) console.log(`kept ${stateDir}`);
   else rmSync(stateDir, { recursive: true, force: true });
 });
@@ -207,6 +211,18 @@ test('the loop: join, push, swap, message, errors, reload, hangs', async (t) => 
       ws.on('open', () => resolve('open'));
     });
     assert.equal(code, 403);
+  });
+
+  await t.test('each hub installs as its own app', async () => {
+    const m = await (await fetch(`${origin}/h/demo/manifest.webmanifest`)).json();
+    assert.deepEqual([m.id, m.scope, m.start_url], ['/h/demo/', '/h/demo/', '/h/demo/']);
+    assert.equal((await fetch(`${origin}/h/demo/icon.svg`)).headers.get('content-type'), 'image/svg+xml');
+    await api('PATCH', '/api/hubs/demo', { app: { name: 'Demo app', color: '#123456' } });
+    assert.equal((await (await fetch(`${origin}/h/demo/manifest.webmanifest`)).json()).name, 'Demo app');
+    const cdp = await page.context().newCDPSession(page);
+    const { installabilityErrors } = await cdp.send('Page.getInstallabilityErrors');
+    // Playwright's contexts are private windows; that is the test's doing, not the page's.
+    assert.deepEqual(installabilityErrors.map((e) => e.errorId).filter((id) => id !== 'in-incognito'), []);
   });
 
   await t.test('a host restart: tabs reconnect and keep their code and state', async () => {

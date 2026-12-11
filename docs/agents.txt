@@ -35,6 +35,9 @@ COMMANDS
   mist hub <hub> [--notify <sh>]               create a hub
   mist notify <hub> <sh>|off                   change the command that wakes you
   mist delete <hub>                            close a hub and delete everything in it
+  mist app <hub> [--name <n>] [--color <css>] [--icon <file.svg>]
+                                               how the hub looks installed as an app (each
+                                               hub is its own app; a launch is a new tab)
   mist invite <hub> [--name <n>] [--identity <json>] [--ttl 7d]
                                                a single-use join link for a person
   mist ls <hub>                                overview

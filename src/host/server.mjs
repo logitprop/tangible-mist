@@ -49,10 +49,24 @@ export function startServer() {
       const hub = hubs.get(parts[1]);
       if (!hub) return page(res, 404, 'No such hub', '<p>This hub does not exist.</p>');
       if (parts[2] === 'join' && parts[3] && parts.length === 4) return join_(req, res, hub, parts[3]);
+      // Browsers fetch manifests without cookies, so these two are public: a name, a color, an icon.
+      if (parts[2] === 'manifest.webmanifest' && parts.length === 3) {
+        res.writeHead(200, { 'content-type': 'application/manifest+json', 'cache-control': 'no-cache' });
+        return res.end(JSON.stringify(manifest(hub)));
+      }
+      if (parts[2] === 'icon.svg' && parts.length === 3) {
+        res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'no-cache' });
+        return res.end(hub.meta.app?.icon ?? defaultIcon(hub));
+      }
       if (parts.length === 2 && !url.pathname.endsWith('/')) return redirect(res, `/h/${encodeURIComponent(hub.id)}/`);
       if (parts.length === 2) {
         if (!hub.session(cookie(req))) return page(res, 403, 'Not invited', '<p>Open the invite link you were given to join this hub.</p>');
-        return page(res, 200, hub.id, '<script type="module" src="/_/boot.js"></script>', { bare: true });
+        const base = `/h/${encodeURIComponent(hub.id)}/`;
+        return page(res, 200, appOf(hub).name, '<script type="module" src="/_/boot.js"></script>', {
+          bare: true,
+          head: `<link rel="manifest" href="${base}manifest.webmanifest"><link rel="icon" href="${base}icon.svg">`
+            + `<meta name="theme-color" content="${esc(appOf(hub).color)}">`,
+        });
       }
     }
 
@@ -111,6 +125,7 @@ export function startServer() {
     if (p.length === 2 && m === 'PATCH') {
       const body = await json(req);
       if ('notify' in body) { hub.meta.notify = body.notify; hub.save('hub'); }
+      if ('app' in body) { hub.meta.app = { ...hub.meta.app, ...body.app }; hub.save('hub'); }
       return send(res, 200, hub.overview());
     }
     if (p[2] === 'invites' && m === 'POST') {
@@ -190,10 +205,40 @@ function redirect(res, location) {
   res.end();
 }
 
-function page(res, status, title, body, { bare = false } = {}) {
+function page(res, status, title, body, { bare = false, head = '' } = {}) {
   res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
   const style = bare ? '' : '<style>body{font:16px/1.5 -apple-system,system-ui,sans-serif;max-width:32rem;margin:15vh auto;padding:0 1rem}</style>';
-  res.end(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>${style}</head><body>${body}</body></html>`);
+  res.end(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>${head}${style}</head><body>${body}</body></html>`);
+}
+
+// Each hub installs as its own app: its scope is the hub's path, so apps of one host
+// do not overlap, and the hub cookie (path-scoped the same way) works inside it.
+function appOf(hub) {
+  const hue = [...hub.id].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
+  return { name: hub.id, color: `hsl(${hue} 55% 42%)`, ...hub.meta.app };
+}
+
+function manifest(hub) {
+  const base = `/h/${encodeURIComponent(hub.id)}/`;
+  const app = appOf(hub);
+  return {
+    id: base,
+    name: app.name,
+    short_name: app.shortName ?? app.name,
+    start_url: base,
+    scope: base,
+    display: 'standalone',
+    theme_color: app.color,
+    background_color: app.background ?? '#ffffff',
+    icons: [{ src: `${base}icon.svg`, sizes: 'any', type: 'image/svg+xml', purpose: 'any' }],
+  };
+}
+
+function defaultIcon(hub) {
+  const app = appOf(hub);
+  const letter = esc([...app.name][0]?.toUpperCase() ?? '?');
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="112" fill="${esc(app.color)}"/>`
+    + `<text x="256" y="256" dy=".35em" text-anchor="middle" font-family="-apple-system,system-ui,sans-serif" font-size="280" font-weight="600" fill="#fff">${letter}</text></svg>`;
 }
 
 function esc(s) {
