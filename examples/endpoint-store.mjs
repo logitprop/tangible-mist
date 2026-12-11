@@ -1,23 +1,33 @@
 // A tab's state as an ordinary module. One JSON tree behind a deep Proxy: mutations
 // anywhere are noticed, batched per microtask, and reported to watchers. It is kept in
-// sessionStorage, so a reload of the tab gets it back, and parked on globalThis, so it
-// survives its own swap and other modules can reach it. Push it before the modules
-// that use it.
+// localStorage under the hub's name, so it outlives the tab, and parked on globalThis,
+// so it survives its own swap and other modules can reach it. Push it before the
+// modules that use it.
 //
 //   const off = store.watch(render); ctx.cleanup(off);   store.state.count++
 //   mist eval <hub> <endpoint> 'return store.raw()'      the agent reading it
 
 export default function mount(ctx) {
-  const key = `store:${ctx.endpoint.id}`;
-  if (!globalThis.store) {
+  const key = `store:${decodeURIComponent(location.pathname.split('/')[2])}`;
+  const save = () => localStorage.setItem(key, JSON.stringify(globalThis.store.raw()));
+  if (globalThis.store) {
+    save();
+  } else {
     let initial = {};
-    try { initial = JSON.parse(sessionStorage.getItem(key) ?? '{}'); } catch {}
+    try { initial = JSON.parse(localStorage.getItem(key) ?? '{}'); } catch {}
     globalThis.store = createStore(initial);
   }
   let timer = null;
   const off = globalThis.store.watch(() => {
     clearTimeout(timer);
-    timer = setTimeout(() => sessionStorage.setItem(key, JSON.stringify(globalThis.store.raw())), 200);
+    timer = setTimeout(save, 200);
+  });
+  // Another tab of this hub saved: take its copy, so neither overwrites the other with stale data.
+  ctx.listen(window, 'storage', (e) => {
+    if (e.key !== key || !e.newValue) return;
+    const s = globalThis.store.state;
+    for (const k of Object.keys(s)) delete s[k];
+    Object.assign(s, JSON.parse(e.newValue));
   });
   ctx.cleanup(() => { off(); clearTimeout(timer); });
 }

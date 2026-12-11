@@ -80,7 +80,8 @@ reported to the agent and noted in the corner of the page.
 
 Data that should outlive a reload lives outside modules altogether.
 `examples/endpoint-store.mjs` is one way: a reactive JSON store on `globalThis`, kept in
-`sessionStorage`.
+`localStorage` under the hub's name, so it outlives the tab, and shared between open tabs
+of the same hub.
 
 ```js
 // backbone module
