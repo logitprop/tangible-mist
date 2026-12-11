@@ -13,7 +13,7 @@ WORKDIR /app
 COPY package.json pnpm-lock.yaml ./
 RUN npm install -g pnpm@12.23.0 --no-fund --no-audit \
  && pnpm install --frozen-lockfile --prod \
- && npm uninstall -g pnpm && rm -rf /root/.cache /root/.npm /root/.local/share/pnpm
+ && npm uninstall -g pnpm && rm -rf /root/.cache /root/.npm /root/.local /tmp/*
 COPY bin ./bin
 COPY src ./src
 ENV MIST_STATE=/data MIST_BIND=0.0.0.0 MIST_PORT=5285 MIST_LINK_BIND=0.0.0.0 MIST_LINK_PORT=5287 \
