@@ -45,6 +45,8 @@ COMMANDS
   mist rm <wisp> <target> <module>              remove a module
   mist forget <wisp> <endpoint>                drop an offline endpoint (a closed tab) the
                                                wisp still remembers
+  mist sessions <wisp>                         who is signed in, and on which devices
+  mist revoke <wisp> <session|endpoint>        sign a device out for good
   mist code <wisp> <target> <module> [--version <n>]
                                                print a module's code, any version
   mist eval <wisp> <target> [code]              run code once; `ctx` is in scope; return a

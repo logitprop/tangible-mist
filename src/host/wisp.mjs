@@ -7,6 +7,7 @@ import { randomBytes, createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { describeError } from '../shared/errors.mjs';
 import { send as sendPush } from './webpush.mjs';
+import { config } from './config.mjs';
 
 const BACKBONE_SILENT_MS = 5000;
 const ENDPOINT_SILENT_MS = 8000;
@@ -317,7 +318,22 @@ export class Wisp {
     let ep = null;
     const helloTimer = setTimeout(() => ws.close(4400, 'no hello'), 10000);
     ws.on('error', () => {});
+    // A cap per connection: a bucket of messages, refilled every second.
+    const rate = config.rate;
+    let tokens = rate?.burst ?? 0;
+    let filled = Date.now();
     ws.on('message', (raw) => {
+      if (rate) {
+        const now = Date.now();
+        tokens = Math.min(rate.burst, tokens + ((now - filled) / 1000) * rate.perSecond);
+        filled = now;
+        if (tokens < 1) {
+          this.log('endpoint.throttled', { endpoint: ep?.id, identity: session.identity, detail: `over ${rate.perSecond} messages per second (burst ${rate.burst}); connection closed` });
+          ws.close(1008, 'too many messages');
+          return;
+        }
+        tokens -= 1;
+      }
       let m;
       try { m = JSON.parse(raw); } catch { return; }
       if (!ep) {
@@ -548,13 +564,43 @@ export class Wisp {
     const secret = randomBytes(32).toString('base64url');
     this.sessions[hash(secret)] = { identity: inv.identity, created: new Date().toISOString() };
     this.save('sessions');
-    return secret;
+    return { secret, identity: inv.identity };
   }
 
   session(secret) {
     const h = hash(secret ?? '');
     const s = this.sessions[h];
-    return s ? { hash: h, identity: s.identity } : null;
+    if (!s) return null;
+    if (Date.now() - Date.parse(s.created) > config.sessionDays * 86400000) {
+      delete this.sessions[h];
+      this.save('sessions');
+      return null;
+    }
+    return { hash: h, identity: s.identity };
+  }
+
+  listSessions() {
+    return Object.entries(this.sessions).map(([h, s]) => ({
+      id: h.slice(0, 12),
+      identity: s.identity,
+      created: s.created,
+      endpoints: [...this.endpoints.values()].filter((e) => e.session === h).map((e) => ({ id: e.id, connected: Boolean(e.socket), lastSeen: e.lastSeen })),
+    }));
+  }
+
+  // By a session id (or its first 8+ characters) or by an endpoint that uses the session:
+  // the device's cookie stops working, and its open tabs are told to stop reconnecting.
+  revoke(which) {
+    const byEndpoint = this.endpoints.get(which)?.session;
+    const matches = byEndpoint ? [byEndpoint] : which.length >= 8 ? Object.keys(this.sessions).filter((h) => h.startsWith(which)) : [];
+    if (matches.length !== 1 || !this.sessions[matches[0]]) throw httpError(404, `no single session matches ${which}`);
+    const h = matches[0];
+    const { identity } = this.sessions[h];
+    delete this.sessions[h];
+    this.save('sessions');
+    for (const ep of this.endpoints.values()) if (ep.session === h) ep.socket?.close(4403, 'session revoked');
+    this.log('session.revoked', { identity, detail: h.slice(0, 12) }, { wake: false });
+    return { revoked: h.slice(0, 12), identity };
   }
 
   close({ evict = false } = {}) {

@@ -19,6 +19,8 @@ const USAGE = `mist — tangible mist: drive a live UI from an agent
   mist push <wisp> <target> <module> [file]   install or hot-swap a module (code from file or stdin)
   mist rm <wisp> <target> <module>            unmount and remove a module
   mist forget <wisp> <endpoint>              drop an offline endpoint the wisp still remembers
+  mist sessions <wisp>                       who is signed in, on which devices
+  mist revoke <wisp> <session|endpoint>      sign a device out for good
   mist code <wisp> <target> <module> [--version <n>]
                                              print a module's code (any earlier version too)
   mist eval <wisp> <target> [code]            run code there once (ctx in scope), print the result
@@ -71,6 +73,8 @@ async function main() {
       const code = args[3] && args[3] !== '-' ? readFileSync(args[3], 'utf8') : readFileSync(0, 'utf8');
       return print(await call('PUT', `${base()}/modules/${enc(need(2, 'module'))}`, code));
     }
+    case 'sessions': return print(await call('GET', `/api/wisps/${enc(need(0, 'wisp'))}/sessions`));
+    case 'revoke': return print(await call('DELETE', `/api/wisps/${enc(need(0, 'wisp'))}/sessions/${enc(need(1, 'session or endpoint'))}`));
     case 'forget': return print(await call('DELETE', `/api/wisps/${enc(need(0, 'wisp'))}/${enc(need(1, 'endpoint'))}`));
     case 'rm': return print(await call('DELETE', `${base()}/modules/${enc(need(2, 'module'))}`));
     case 'code': {

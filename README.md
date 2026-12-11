@@ -189,6 +189,24 @@ belong to a known push service (`MIST_PUSH_HOSTS`), so a joined browser can't ai
 at addresses inside its network. Subscriptions the push service no longer knows are dropped;
 other failures are reported as `push.failed`.
 
+## A public host
+
+On a host the open internet reaches, set `MIST_PROFILE=public` and `MIST_API_PORT`:
+
+- the agent API listens only on `127.0.0.1:$MIST_API_PORT`; the browser port has no `/api`;
+- a stranger gets the same answers whether a wisp exists or not, and the manifest and icon
+  need the session;
+- cookies are `SameSite=Lax` (and `Secure` over HTTPS), sessions end after 90 days
+  (`MIST_SESSION_DAYS`), and `mist sessions` / `mist revoke` sign devices out;
+- the wisp page gets a strict CSP (no third-party origins, no framing), and every response
+  `nosniff`;
+- sockets need the exact public origin, and each connection is capped
+  (`MIST_RATE`, default 40 messages per second, bursts of 200; `MIST_MAX_MESSAGE`);
+- failed invite redemptions are logged.
+
+`MIST_RESTART_STAMP=<file>` makes the host exit when that file changes, so a deploy that
+can't restart the service itself only touches the file.
+
 ## Examples
 
 `examples/` holds the modules of a first session. Push the store before the modules

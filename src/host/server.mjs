@@ -2,7 +2,7 @@
 // socket, and the agent API. Everything the agent may do goes through /api with the
 // agent token; a browser holding a wisp cookie can only join and send events.
 import { createServer } from 'node:http';
-import { readFileSync, readdirSync, mkdirSync, existsSync, rmSync } from 'node:fs';
+import { readFileSync, readdirSync, mkdirSync, existsSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { timingSafeEqual } from 'node:crypto';
 import { WebSocketServer } from 'ws';
@@ -25,18 +25,27 @@ export function startServer() {
     if (existsSync(join(wispsDir, id, 'wisp.json'))) wisps.set(id, new Wisp(wispsDir, id, push));
   }
   const secure = config.publicUrl.startsWith('https:');
-  const wss = new WebSocketServer({ noServer: true, maxPayload: 8 * 1024 * 1024 });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: config.maxMessage });
 
-  const server = createServer(async (req, res) => {
+  const handle = (routeFn) => async (req, res) => {
+    res.setHeader('x-content-type-options', 'nosniff');
     try {
-      await route(req, res);
+      await routeFn(req, res);
     } catch (err) {
       const status = err.status ?? 500;
       if (status === 500) console.error(err);
       if (!res.headersSent) send(res, status, { error: err.message });
       else res.end();
     }
-  });
+  };
+  const server = createServer(handle(route));
+  // The agent API on its own loopback port, out of reach of whatever exposes the browser port.
+  const apiServer = config.apiPort ? createServer(handle(async (req, res) => {
+    const url = new URL(req.url, 'http://x');
+    const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
+    if (parts[0] !== 'api') throw httpError(404, 'only /api here');
+    return apiRoute(req, res, parts, url);
+  })) : null;
 
   async function route(req, res) {
     const url = new URL(req.url, 'http://x');
@@ -49,50 +58,56 @@ export function startServer() {
 
     if (parts[0] === 'w' && parts[1]) {
       const wisp = wisps.get(parts[1]);
-      if (!wisp) return page(res, 404, 'No such wisp', '<p>This wisp does not exist.</p>');
-      if (parts[2] === 'join' && parts[3] && parts.length === 4) return join_(req, res, wisp, parts[3]);
-      // Browsers fetch manifests without cookies, so these two are public: a name, a color, an icon.
-      if (parts[2] === 'manifest.webmanifest' && parts.length === 3) {
-        res.writeHead(200, { 'content-type': 'application/manifest+json', 'cache-control': 'no-cache' });
-        return res.end(JSON.stringify(manifest(wisp)));
-      }
-      if (parts[2] === 'sw.js' && parts.length === 3) {
+      const session = wisp?.session(cookie(req));
+      // On a public host a stranger learns nothing, not even whether a wisp exists: every
+      // answer below is the same for a wisp that doesn't exist and one they aren't in.
+      if (parts[2] === 'sw.js' && parts.length === 3 && (wisp || config.strict)) {
         res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' });
         return res.end(readFileSync(new URL('../client/sw.js', import.meta.url)));
       }
+      if (parts[2] === 'join' && parts[3] && parts.length === 4) return join_(req, res, wisp, parts[3]);
+      if (!wisp && !config.strict) return page(res, 404, 'No such wisp', '<p>This wisp does not exist.</p>');
+      if (parts.length === 2 && !url.pathname.endsWith('/')) return redirect(res, `/w/${encodeURIComponent(parts[1])}/`);
+      // Browsers fetch manifests without cookies unless told otherwise; a public host tells
+      // them (crossorigin=use-credentials) and keeps both behind the session.
+      if (parts[2] === 'manifest.webmanifest' && parts.length === 3) {
+        if (config.strict && !session) return notFound(res);
+        res.writeHead(200, { 'content-type': 'application/manifest+json', 'cache-control': 'no-cache' });
+        return res.end(JSON.stringify(manifest(wisp)));
+      }
       if (parts[2] === 'icon.svg' && parts.length === 3) {
-        res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'no-cache' });
+        if (config.strict && !session) return notFound(res);
+        res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'no-cache', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'" });
         return res.end(wisp.meta.app?.icon ?? defaultIcon(wisp));
       }
-      if (parts.length === 2 && !url.pathname.endsWith('/')) return redirect(res, `/w/${encodeURIComponent(wisp.id)}/`);
       if (parts.length === 2) {
-        if (!wisp.session(cookie(req))) return page(res, 403, 'Not invited', '<p>Open the invite link you were given to join this wisp.</p>');
+        if (!session) return page(res, 403, 'Not invited', '<p>Open the invite link you were given to join this wisp.</p>');
         const base = `/w/${encodeURIComponent(wisp.id)}/`;
+        const credentials = config.strict ? ' crossorigin="use-credentials"' : '';
         return page(res, 200, appOf(wisp).name, '<script type="module" src="/_/boot.js"></script>', {
           bare: true,
-          head: `<link rel="manifest" href="${base}manifest.webmanifest"><link rel="icon" href="${base}icon.svg">`
+          shell: true,
+          head: `<link rel="manifest" href="${base}manifest.webmanifest"${credentials}><link rel="icon" href="${base}icon.svg">`
             + `<meta name="theme-color" content="${esc(appOf(wisp).color)}">`,
         });
       }
     }
 
-    if (parts[0] === 'api') {
-      const given = Buffer.from((req.headers.authorization ?? '').replace(/^Bearer /, ''));
-      if (given.length !== token.length || !timingSafeEqual(given, token)) throw httpError(401, 'agent token required');
-      return api(req, res, parts.slice(1), url);
-    }
+    if (parts[0] === 'api' && !config.apiPort) return apiRoute(req, res, parts, url);
 
     page(res, 404, 'Not found', '<p>Nothing here.</p>');
   }
 
   async function join_(req, res, wisp, inviteToken) {
+    const gone = () => page(res, 410, 'Invite used or expired', '<p>This invite link has been used or has expired. Ask for a new one.</p>');
+    if (!wisp) return gone();
     // Opening the link only shows a button: link previews and mail scanners fetch
     // URLs, and a GET that consumed the invite would burn it before the person clicks.
     if (req.method === 'GET') {
       // Already joined: a link left behind (a bookmark, a pane's URL) leads to the wisp.
       if (wisp.session(cookie(req))) return redirect(res, `/w/${encodeURIComponent(wisp.id)}/`, 303);
       const inv = wisp.invite(inviteToken);
-      if (!inv) return page(res, 410, 'Invite used or expired', '<p>This invite link has been used or has expired. Ask for a new one.</p>');
+      if (!inv) return gone();
       const who = inv.identity?.name ? ` as <b>${esc(inv.identity.name)}</b>` : '';
       return page(res, 200, `Join ${wisp.id}`,
         `<p>You've been invited to <b>${esc(wisp.id)}</b>${who}.</p>
@@ -100,16 +115,28 @@ export function startServer() {
          <p style="color:#888;font-size:.85em">The link works once. Joining runs code chosen by the wisp's agent in this tab.</p>`);
     }
     if (req.method !== 'POST') throw httpError(405, 'GET or POST');
-    const secret = wisp.redeem(inviteToken);
-    if (!secret) return page(res, 410, 'Invite used or expired', '<p>This invite link has been used or has expired.</p>');
+    const redeemed = wisp.redeem(inviteToken);
+    if (!redeemed) {
+      wisp.log('invite.failed', { detail: 'used, expired or never issued' }, { wake: false });
+      return gone();
+    }
+    wisp.log('invite.redeemed', { identity: redeemed.identity }, { wake: false });
     const path = `/w/${encodeURIComponent(wisp.id)}/`;
+    // On the tailnet, over HTTPS, the cookie also works where a wisp is framed by another
+    // site (a harness viewer's pane); Partitioned keeps that login apart from the top-level
+    // one. A public host is never framed, so it uses the plain, stricter Lax.
+    const sameSite = secure && !config.strict ? 'SameSite=None; Secure; Partitioned' : `SameSite=Lax${secure ? '; Secure' : ''}`;
     res.writeHead(303, {
       location: path,
-      // Over HTTPS the cookie also works where a wisp is framed by another site (a harness
-      // viewer's pane); Partitioned keeps that framed login apart from the top-level one.
-      'set-cookie': `mist=${secret}; Path=${path}; HttpOnly; Max-Age=31536000; ${secure ? 'SameSite=None; Secure; Partitioned' : 'SameSite=Lax'}`,
+      'set-cookie': `mist=${redeemed.secret}; Path=${path}; HttpOnly; Max-Age=${Math.round(config.sessionDays * 86400)}; ${sameSite}`,
     });
     res.end();
+  }
+
+  async function apiRoute(req, res, parts, url) {
+    const given = Buffer.from((req.headers.authorization ?? '').replace(/^Bearer /, ''));
+    if (given.length !== token.length || !timingSafeEqual(given, token)) throw httpError(401, 'agent token required');
+    return api(req, res, parts.slice(1), url);
   }
 
   async function api(req, res, p, url) {
@@ -138,6 +165,8 @@ export function startServer() {
       if ('app' in body) { wisp.meta.app = { ...wisp.meta.app, ...body.app }; wisp.save('wisp'); }
       return send(res, 200, wisp.overview());
     }
+    if (p[2] === 'sessions' && p.length === 3 && m === 'GET') return send(res, 200, wisp.listSessions());
+    if (p[2] === 'sessions' && p.length === 4 && m === 'DELETE') return send(res, 200, wisp.revoke(p[3]));
     if (p[2] === 'invites' && m === 'POST') {
       const { identity = null, ttlSeconds = 7 * 86400 } = await json(req);
       const t = wisp.createInvite(identity, ttlSeconds * 1000);
@@ -180,8 +209,17 @@ export function startServer() {
     wss.handleUpgrade(req, socket, head, (ws) => wisp.attach(ws, session));
   });
 
+  apiServer?.listen(config.apiPort, '127.0.0.1');
+  // A deploy that can't restart a service it doesn't own touches this file instead: the
+  // host exits cleanly, and its service manager starts the new code.
+  const stamp = process.env.MIST_RESTART_STAMP;
+  if (stamp) {
+    const mtime = () => { try { return statSync(stamp).mtimeMs; } catch { return 0; } };
+    const started = mtime();
+    setInterval(() => { if (mtime() !== started) { console.log('deploy stamp changed; exiting for a restart'); shutdown(); } }, 5000).unref();
+  }
   server.listen(config.port, config.bind, () => {
-    console.log(`tangible-mist host on http://${config.bind}:${config.port} (public ${config.publicUrl}), ${wisps.size} wisp(s)`);
+    console.log(`tangible-mist host on http://${config.bind}:${config.port} (public ${config.publicUrl}${config.strict ? ', public profile' : ''}${config.apiPort ? `, API on 127.0.0.1:${config.apiPort}` : ''}), ${wisps.size} wisp(s)`);
   });
 
   const shutdown = () => {
@@ -198,7 +236,13 @@ function sameOrigin(req) {
   if (!origin) return false;
   let o;
   try { o = new URL(origin); } catch { return false; }
-  return o.origin === new URL(config.publicUrl).origin || o.host === req.headers.host;
+  if (o.origin === new URL(config.publicUrl).origin) return true;
+  // A public host knows its one name; a Host header proves nothing a client can't forge.
+  return !config.strict && o.host === req.headers.host;
+}
+
+function notFound(res) {
+  page(res, 404, 'Not found', '<p>Nothing here.</p>');
 }
 
 function cookie(req) {
@@ -216,10 +260,14 @@ function redirect(res, location, status = 301) {
   res.end();
 }
 
-function page(res, status, title, body, { bare = false, head = '' } = {}) {
+function page(res, status, title, body, { bare = false, head = '', shell = false } = {}) {
+  // The wisp page gets the full policy; every other page needs no script at all.
+  const csp = shell
+    ? (config.csp ?? `frame-ancestors ${config.frameAncestors}`)
+    : `default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors ${config.frameAncestors}`;
   res.writeHead(status, {
     'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
-    'content-security-policy': `frame-ancestors ${config.frameAncestors}`,
+    'content-security-policy': csp,
   });
   const style = bare ? '' : '<style>body{font:16px/1.5 -apple-system,system-ui,sans-serif;max-width:32rem;margin:15vh auto;padding:0 1rem}</style>';
   res.end(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>${head}${style}</head><body>${body}</body></html>`);
