@@ -110,8 +110,8 @@ logged without waking.
 Waking events are batched: delivery waits for 1.5 s of quiet, or at most 8 s. Then the
 hub's notify command runs once per batch with `/bin/sh -c`: a readable summary on stdin,
 and `MIST_HUB`, `MIST_TITLE`, `MIST_FIRST`, `MIST_LAST` set. It is retried with backoff
-until it exits 0. `adapters/` has one for a harness that accepts inbound events; any
-command that hands stdin to an agent works.
+until it exits 0. Any command that hands stdin to an agent works: one that posts to the
+agent's inbound-event endpoint, appends to a file it watches, or sends a message.
 
 A burst of identical errors is reported as the first occurrence plus one count once the
 burst ends. A tab or backbone stuck in a loop can't report itself, so both send
@@ -142,3 +142,7 @@ mist push demo <endpoint> hello examples/endpoint-hello.mjs   # a chat with the 
 ## Development
 
 `pnpm test` runs the end-to-end suite in headless Chromium (Playwright).
+
+## License
+
+Public domain, via [the Unlicense](LICENSE): do whatever you want with it.

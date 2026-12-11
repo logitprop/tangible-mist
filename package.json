@@ -2,6 +2,7 @@
   "name": "tangible-mist",
   "version": "0.0.0",
   "private": true,
+  "license": "Unlicense",
   "type": "module",
   "description": "A live web UI that an agent rewrites while it runs",
   "bin": {

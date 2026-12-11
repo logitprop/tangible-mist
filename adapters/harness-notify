@@ -1,8 +1,0 @@
-#!/bin/sh
-# Wakes a session of the self-hosted harness with each batch of hub events.
-#   mist hub demo --notify '/path/to/adapters/harness-notify <session-key>'
-# The host may outlive the session generation that started it, and the harness refuses
-# writes from a stale generation, so this speaks as an outside process.
-session=${1:?usage: harness-notify <session-key>}
-exec env -u HARNESS_GENERATION -u HARNESS_SESSION \
-  harness event send "$session" "${MIST_TITLE:-UI events}" --body - --kind ui --wake --session "$session"
