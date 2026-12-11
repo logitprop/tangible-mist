@@ -5,7 +5,7 @@ import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createServer } from 'node:http';
 import { createECDH, createDecipheriv, createHash, generateKeyPairSync, hkdfSync, randomBytes, sign } from 'node:crypto';
-import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync, statSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
@@ -30,9 +30,15 @@ const edgeEnv = (e, extra = {}) => ({
   MIST_PUBLIC_URL: `http://127.0.0.1:${e.port}`, MIST_RATE: '20,40', MIST_CLIENT_IP_HEADER: 'x-forwarded-for', ...extra,
 });
 const procs = [];
+// Everything a process writes, to check what its log may and may not hold.
+const logs = new Map();
 const spawnUntilOutput = async (args, env) => {
-  const p = spawn(process.execPath, ['bin/mist.mjs', ...args], { env, stdio: ['ignore', 'pipe', 'inherit'] });
+  const p = spawn(process.execPath, ['bin/mist.mjs', ...args], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   procs.push(p);
+  logs.set(p, '');
+  const keep = (d) => { logs.set(p, logs.get(p) + d); };
+  p.stdout.on('data', keep);
+  p.stderr.on('data', (d) => { keep(d); process.stderr.write(d); });
   await new Promise((r) => p.stdout.once('data', r));
   return p;
 };
@@ -367,6 +373,26 @@ test('the gate\'s token check, piece by piece', () => {
   assert.equal(check(make({ alg: 'RS256', kid: 'k' }, { ...ok, iss: 'https://j' })), null);
   assert.equal(check(make({ alg: 'RS256', kid: 'k' }, { ...ok, nbf: now + 600 })), null);
   assert.equal(check('a.b'), null);
+});
+
+test('the edge\'s own log never holds a join path or an invite', async () => {
+  const url = await invite('Hal');
+  await fetch(url);
+  await fetch(url, { method: 'POST', redirect: 'manual', headers: { 'x-forwarded-for': '192.0.2.250' } });
+  await fetch(`${edgeUrl}/w/fam/join/${'%'.repeat(3)}`, { method: 'POST' });
+  // An error on the join route itself: the edge can't write its invites for a moment.
+  const failing = await invite('Ivy');
+  chmodSync(edge.dir, 0o500);
+  try {
+    assert.equal((await fetch(failing, { method: 'POST', redirect: 'manual', headers: { 'x-forwarded-for': '192.0.2.251' } })).status, 404);
+  } finally {
+    chmodSync(edge.dir, 0o700);
+  }
+  const log = logs.get(edgeProc);
+  assert.match(log, /tangible-mist edge for wisp fam/, 'the log was captured');
+  assert.match(log, /answering join [0-9a-f]{8} failed: Error/, 'the failure was logged');
+  for (const u of [url, failing]) assert.ok(!log.includes(u.split('/').pop()), 'no invite token');
+  assert.ok(!log.includes('/join'), 'no join path');
 });
 
 test('a device is named by system and browser, never by free text', () => {

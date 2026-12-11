@@ -5,7 +5,7 @@
 import { createServer } from 'node:http';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, createHash } from 'node:crypto';
 import { WebSocketServer } from 'ws';
 import { edgeConfig as cfg } from './config.mjs';
 import { EdgeStore } from './store.mjs';
@@ -63,11 +63,17 @@ export function startEdge() {
     try {
       route(req, res);
     } catch (err) {
-      console.error(err);
+      console.error(`edge: answering ${described(req)} failed: ${err.name}${isJoin(req) ? '' : `: ${err.message}`}`);
       if (!res.headersSent) notFound(res);
       else res.end();
     }
   });
+
+  // The edge's log never holds a request's path: a join path carries a live invite.
+  const isJoin = (req) => pathParts(req.url)[2] === 'join';
+  const described = (req) => (isJoin(req)
+    ? `join ${createHash('sha256').update(pathParts(req.url)[3] ?? '').digest('hex').slice(0, 8)}`
+    : `a ${String(req.method).slice(0, 10)} request`);
 
   // Before the session check, only the join flow and the fixed files answer. Everything
   // else is a 404 that does no further work.
