@@ -37,12 +37,16 @@ const until = async (what, fn, ms = 5000) => {
 };
 const event = (pred, what, ms) => until(what, async () => (await events()).find(pred), ms);
 
-before(async () => {
+async function startHost() {
   host = spawn(process.execPath, ['bin/mdui.mjs', 'serve'], {
     env: { ...process.env, MDUI_STATE: stateDir, MDUI_PORT: String(port) },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   await new Promise((resolve) => host.stdout.once('data', resolve));
+}
+
+before(async () => {
+  await startHost();
   token = readFileSync(join(stateDir, 'agent-token'), 'utf8').trim();
   await api('POST', '/api/hubs', { id: 'demo', notify: `cat >> '${sink}'; echo "--- $MDUI_TITLE" >> '${sink}'` });
   browser = await chromium.launch();
@@ -158,6 +162,35 @@ test('the loop: join, push, swap, message, errors, reload, hangs', async (t) => 
       ws.on('open', () => resolve('open'));
     });
     assert.equal(code, 403);
+  });
+
+  await t.test('a host restart: tabs reconnect and keep their code and state', async () => {
+    const stopped = new Promise((resolve) => host.once('exit', resolve));
+    host.kill('SIGTERM');
+    await stopped;
+    await page.locator('mdui-chrome .dot.disconnected').waitFor({ state: 'attached' });
+    await startHost();
+    await page.locator('mdui-chrome .dot.connected').waitFor({ state: 'attached', timeout: 15000 });
+    assert.equal(await page.locator('#counter').textContent(), 'Clicks: 40');
+    const o = await api('GET', '/api/hubs/demo');
+    assert.equal(o.endpoints.find((e) => e.id === ep).connected, true);
+    await page.locator('#counter').click();
+    await until('state after restart', async () => (await api('GET', `/api/hubs/demo/${ep}/state`)).state.count === 41);
+  });
+
+  await t.test('deleting a hub disconnects its tabs for good', async () => {
+    await api('POST', '/api/hubs', { id: 'gone' });
+    const { url } = await api('POST', '/api/hubs/gone/invites', {});
+    const p3 = await browser.newPage();
+    await p3.goto(url);
+    await p3.getByRole('button', { name: 'Join' }).click();
+    await p3.locator('mdui-chrome .dot.connected').waitFor({ state: 'attached' });
+    await api('DELETE', '/api/hubs/gone');
+    await p3.locator('mdui-chrome .dot.disconnected').waitFor({ state: 'attached' });
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.equal(await p3.locator('mdui-chrome .dot.disconnected').count(), 1);
+    assert.equal((await fetch(`${origin}/h/gone/`)).status, 404);
+    await p3.close();
   });
 
   await t.test('a hung backbone is reported, and restarting it brings it back', async () => {

@@ -56,6 +56,7 @@ export class Hub {
   // ---- persistence
 
   save(what, ep) {
+    if (this.closed) return;
     const key = ep ? `ep:${ep.id}` : what;
     if (this.saveTimers.has(key)) return;
     this.saveTimers.set(key, setTimeout(() => {
@@ -81,6 +82,7 @@ export class Hub {
   // ---- events
 
   log(type, data = {}, { wake = true } = {}) {
+    if (this.closed) return null;
     const own = { id: this.nextEventId++, ts: new Date().toISOString(), type, wake };
     const ev = { ...own, ...data, ...own };
     delete ev.t;
@@ -479,11 +481,16 @@ export class Hub {
     return s ? { hash: h, identity: s.identity } : null;
   }
 
-  close() {
+  close({ evict = false } = {}) {
+    this.flush();
+    this.closed = true;
     clearInterval(this.beatTimer);
     clearTimeout(this.notifyState.timer);
-    this.worker?.terminate();
-    this.flush();
+    const w = this.worker;
+    this.worker = null;
+    w?.terminate();
+    // 4403 tells a tab to stop reconnecting: only for a deleted hub, never a host restart.
+    if (evict) for (const ep of this.endpoints.values()) ep.socket?.close(4403, 'hub deleted');
   }
 }
 

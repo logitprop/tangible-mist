@@ -2,7 +2,7 @@
 // socket, and the agent API. Everything the agent may do goes through /api with the
 // agent token; a browser holding a hub cookie can only join and send events.
 import { createServer } from 'node:http';
-import { readFileSync, readdirSync, mkdirSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, mkdirSync, existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { timingSafeEqual } from 'node:crypto';
 import { WebSocketServer } from 'ws';
@@ -104,6 +104,12 @@ export function startServer() {
     const hub = hubs.get(p[1]);
     if (!hub) throw httpError(404, `no hub ${p[1]}`);
     if (p.length === 2 && m === 'GET') return send(res, 200, hub.overview());
+    if (p.length === 2 && m === 'DELETE') {
+      hub.close({ evict: true });
+      hubs.delete(hub.id);
+      rmSync(hub.dir, { recursive: true, force: true });
+      return send(res, 200, { deleted: hub.id });
+    }
     if (p.length === 2 && m === 'PATCH') {
       const body = await json(req);
       if ('notify' in body) { hub.meta.notify = body.notify; hub.save('hub'); }
