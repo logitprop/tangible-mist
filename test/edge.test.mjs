@@ -193,6 +193,35 @@ test('in a real browser: code pushed at the core runs in a tab at the edge; what
   }`);
   await mist('push', 'fam', ep.id, 'hello', file);
   assert.equal(await page.locator('#hi').textContent(), 'hello from the core');
+  // What a page builds itself may be a stylesheet, a font or a sound; none of it is blocked.
+  const built = join(core.dir, 'built.mjs');
+  writeFileSync(built, `export default async function mount(ctx) {
+    const blocked = [];
+    document.addEventListener('securitypolicyviolation', (e) => blocked.push(e.effectiveDirective + ' ' + e.blockedURI.slice(0, 5)));
+    const url = (data, type) => URL.createObjectURL(new Blob([data], { type }));
+    const p = document.body.appendChild(document.createElement('p'));
+    p.id = 'styled';
+    p.textContent = 'styled by a blob stylesheet';
+    const link = document.head.appendChild(document.createElement('link'));
+    link.rel = 'stylesheet';
+    link.href = url('#styled { color: rgb(1, 2, 3); }', 'text/css');
+    await new Promise((r) => { link.onload = r; link.onerror = r; });
+    const style = document.head.appendChild(document.createElement('style'));
+    style.textContent = '@font-face { font-family: probe; src: url(' + url('not really a font', 'font/woff2') + '); } #styled { font-family: probe; }';
+    await document.fonts.load('16px probe').catch(() => {});
+    const wav = Uint8Array.from(atob('UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA='), (c) => c.charCodeAt(0));
+    const audio = new Audio(url(wav, 'audio/wav'));
+    await new Promise((r) => { audio.onloadedmetadata = r; audio.onerror = r; setTimeout(r, 2000); });
+    await new Promise((r) => setTimeout(r, 300));
+    globalThis.builtResult = { color: getComputedStyle(p).color, blocked, audio: audio.error ? 'error ' + audio.error.code : 'loaded' };
+    return () => { p.remove(); link.remove(); style.remove(); };
+  }`);
+  await mist('push', 'fam', ep.id, 'built', built);
+  const builtResult = await until('the built resources', () => page.evaluate(() => globalThis.builtResult));
+  assert.equal(builtResult.color, 'rgb(1, 2, 3)', 'the blob: stylesheet applied');
+  assert.equal(builtResult.audio, 'loaded', 'the blob: sound loaded');
+  assert.deepEqual(builtResult.blocked, [], 'no stylesheet, font or sound the page built was blocked');
+  await mist('rm', 'fam', ep.id, 'built');
   const msg = await until('the message', async () => (await events()).find((e) => e.type === 'message' && e.data?.say === 'hi from Bo'));
   assert.equal(msg.untrusted, true);
   const err = await until('the error', async () => (await events()).find((e) => e.type === 'error' && e.endpoint === ep.id));
