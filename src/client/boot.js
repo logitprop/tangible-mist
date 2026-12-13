@@ -10,6 +10,7 @@ const endpointKey = `mist:endpoint:${wisp}`;
 const modules = new Map();
 const urlToModule = new Map();
 const handlers = new Set();
+const connectHandlers = new Set();
 const outbox = [];
 const AsyncFunction = (async () => {}).constructor;
 
@@ -19,6 +20,11 @@ let identity = null;
 let welcomed = false;
 let retryMs = 500;
 let loadQueue = Promise.resolve();
+let pageGoing = false;
+const closing = () => pageGoing || document.visibilityState === 'hidden';
+// The browser had the code but could not fetch it (Chromium, Firefox and WebKit wordings),
+// as opposed to a module that is broken or throws while it loads.
+const fetchFailed = (err) => err instanceof TypeError && /dynamically imported module|Importing a module script failed/.test(String(err?.message));
 
 // PUSH. The service worker is registered at load, so that enable() can subscribe as the
 // very first thing in a tap: iOS only allows it in direct response to a user gesture.
@@ -110,11 +116,18 @@ function handle(msg) {
       chrome.status('connected', `endpoint ${endpoint}`);
       for (const m of outbox.splice(0)) send(m);
       enqueue(async () => {
+        const running = new Set(modules.values());
         for (const name of [...modules.keys()]) {
           if (!msg.modules.some((m) => m.name === name)) remove(name);
         }
         for (const m of msg.modules) {
           if (modules.get(m.name)?.version !== m.version) await install(m.name, m.version, m.code);
+        }
+        // A module that ran through the gap missed what was sent meanwhile; it hears of the
+        // reconnect. One installed just now loaded its state in mount.
+        for (const h of [...connectHandlers]) {
+          if (!running.has(h.inst) || modules.get(h.inst.name) !== h.inst) continue;
+          try { await h.fn(); } catch (err) { reportError(err, { module: h.inst.name, version: h.inst.version, phase: 'connect' }); }
         }
       });
       break;
@@ -140,13 +153,24 @@ function enqueue(fn) {
 }
 
 async function install(name, version, code) {
-  const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
-  urlToModule.set(url, { module: name, version });
+  const load = () => {
+    const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+    urlToModule.set(url, { module: name, version });
+    return import(url);
+  };
   let mod;
   try {
-    mod = await import(url);
+    try {
+      mod = await load();
+    } catch (err) {
+      // A page that is being hidden or thrown away gets its fetches cancelled, a blob:
+      // module's too; that says nothing about the module. A visible page tries once more.
+      if (!fetchFailed(err) || closing()) throw err;
+      await new Promise((r) => setTimeout(r, 250));
+      mod = await load();
+    }
   } catch (err) {
-    reportError(err, { module: name, version, phase: 'import' });
+    reportError(err, { module: name, version, phase: fetchFailed(err) && closing() ? 'import (page closing)' : 'import' });
     const prev = modules.get(name);
     send({ t: 'module.status', name, version, ok: false, phase: 'import', running: prev?.version ?? null });
     chrome.failure(name, `${name}@${version} did not load: ${describeError(err).message}${prev ? ` (still running @${prev.version})` : ''}`);
@@ -207,6 +231,14 @@ function makeCtx(inst, handoff, previous) {
       inst.cleanups.push(off);
       return off;
     },
+    // fn runs each time this tab is connected again while the module keeps running.
+    onConnect(fn) {
+      const h = { fn, inst };
+      connectHandlers.add(h);
+      const off = () => connectHandlers.delete(h);
+      inst.cleanups.push(off);
+      return off;
+    },
     listen(target, type, fn, opts) {
       target.addEventListener(type, fn, opts);
       const off = () => target.removeEventListener(type, fn, opts);
@@ -235,7 +267,11 @@ function toWire(v) {
 }
 
 function caps() {
+  const nav = performance.getEntriesByType?.('navigation')[0];
   return {
+    // How this page came to be: opened, reloaded, back/forward, prerendered and then
+    // shown, or thrown away by the browser and restored.
+    opened: { type: nav?.type ?? null, prerendered: (nav?.activationStart ?? 0) > 0, discarded: Boolean(document.wasDiscarded) },
     viewport: { w: innerWidth, h: innerHeight },
     screen: { w: screen.width, h: screen.height },
     dpr: devicePixelRatio,
@@ -320,5 +356,9 @@ document.addEventListener('visibilitychange', () => send({ t: 'visibility', hidd
 // Chrome may freeze a background page outright; it says so first.
 document.addEventListener('freeze', () => send({ t: 'frozen', frozen: true }));
 document.addEventListener('resume', () => send({ t: 'frozen', frozen: false }));
+addEventListener('pagehide', () => { pageGoing = true; });
 
-connect();
+// A page the browser prerendered (to open it faster, should the person go there) is not
+// someone's tab yet: it joins only once it is shown.
+if (document.prerendering) document.addEventListener('prerenderingchange', connect, { once: true });
+else connect();

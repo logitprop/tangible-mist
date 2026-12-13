@@ -106,6 +106,10 @@ Endpoint ctx:
   push.disable(), push.supported,
   send(data)                 message to the backbone
   on(fn)                     messages from the backbone (fn(data))
+  onConnect(fn)              runs each time the tab is connected again while this module
+                             keeps running (a dropped socket, a host restart, an edge's
+                             host back): what was sent meanwhile never arrived, so a
+                             module that loads its state in mount asks again here
   listen(target, type, fn)   addEventListener, released on swap
   cleanup(fn)
 
