@@ -10,7 +10,7 @@ import { chromium } from 'playwright';
 const port = 13000 + Math.floor(Math.random() * 500);
 const origin = `http://127.0.0.1:${port}`;
 const stateDir = mkdtempSync(join(tmpdir(), 'mist-wrapper-'));
-let host, browser, token, context, page;
+let host, browser, token, context, page, mainEp;
 
 const api = async (method, path, body) => {
   const res = await fetch(origin + path, {
@@ -52,7 +52,7 @@ before(async () => {
   await page.goto(url);
   await page.getByRole('button', { name: 'Join' }).click();
   await page.waitForURL(`${origin}/w/w/`);
-  await until('the first tab', async () => (await endpoints()).some((e) => e.connected));
+  mainEp = await until('the first tab', async () => (await endpoints()).find((e) => e.connected)?.id);
 });
 
 after(async () => {
@@ -86,7 +86,8 @@ test('a prerendered page joins only once it is shown', async () => {
   await pre.close();
 });
 
-const tabId = async () => (await endpoints()).find((e) => e.connected && e.identity?.name === 'Ann').id;
+// The first page's own endpoint: other tabs of the same person come and go.
+const tabId = async () => mainEp;
 
 test('Chromium\'s wording for a cancelled module fetch is the one the wrapper knows', async () => {
   const [name, message] = await page.evaluate(async () => {
