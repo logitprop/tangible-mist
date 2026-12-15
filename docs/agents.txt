@@ -184,7 +184,10 @@ ERRORS AND HANGS
   hidden tabs' timers; never while the browser has frozen it) the host pings it. A page
   stuck in a loop still answers pings (the browser does that outside the page's code):
   endpoint.unresponsive, which wakes you. No answer means suspended, asleep or offline:
-  endpoint.asleep, logged without waking, then endpoint.awake when it speaks again.
+  endpoint.asleep, logged without waking, then endpoint.awake when it speaks again. A
+  HIDDEN tab that answers is also asleep, not stuck: Safari holds back a hidden window's
+  code while still answering pings. (A hidden tab that really hangs is noticed once it is
+  shown and its heartbeats still don't come.)
   backbone.unresponsive comes after 5 s. The
   backbone can be restarted (mist restart <wisp> backbone); a stuck tab only by its person.
 

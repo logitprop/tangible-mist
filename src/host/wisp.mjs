@@ -13,8 +13,10 @@ import { config } from './config.mjs';
 import { EdgeLink, checkEdgeConfig } from './edge-link.mjs';
 
 const BACKBONE_SILENT_MS = 5000;
-const ENDPOINT_SILENT_MS = 8000;
-const HIDDEN_SILENT_MS = 180000;
+// How long a tab may be quiet before it is pinged: visible, and hidden (browsers slow the
+// timers of hidden tabs). Settable for tests.
+const ENDPOINT_SILENT_MS = Number(process.env.MIST_QUIET_VISIBLE_MS ?? 8000);
+const HIDDEN_SILENT_MS = Number(process.env.MIST_QUIET_HIDDEN_MS ?? 180000);
 const PING_WAIT_MS = 3000;
 const NOTIFY_QUIET_MS = 1500;
 const NOTIFY_MAX_WAIT_MS = 8000;
@@ -295,7 +297,9 @@ export class Wisp {
   // A quiet tab is either stuck or at rest. Browsers answer WebSocket pings in their
   // network layer, so a page whose code is stuck in a loop still answers one (measured in
   // Chromium, Firefox and WebKit); a suspended or sleeping page does not. Only the stuck
-  // one went wrong.
+  // one went wrong. A hidden tab that answers is not taken for stuck: Safari holds back
+  // a hidden window's code while its network layer still answers.
+
   probe(ep, now) {
     const sock = ep.socket;
     const quiet = Math.round((now - ep.lastBeat) / 1000);
@@ -304,6 +308,11 @@ export class Wisp {
       clearTimeout(timer);
       ep.probing = false;
       if (ep.socket !== sock) return;
+      if (ep.hidden) {
+        ep.asleep = true;
+        this.log('endpoint.asleep', { endpoint: ep.id, identity: ep.identity, detail: `hidden, and no heartbeat for ${quiet}s though the page answers pings: the browser is holding its code back` }, { wake: false });
+        return;
+      }
       ep.silent = true;
       this.log('endpoint.unresponsive', { endpoint: ep.id, identity: ep.identity, detail: `the page answers pings, but its code has sent no heartbeat for ${quiet}s: stuck in a loop?` });
     };
