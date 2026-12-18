@@ -2,6 +2,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -172,3 +173,43 @@ test('a fetch cancelled while the page is hidden is reported as the page closing
   const err = await until('the error', async () => (await events()).find((x) => x.type === 'error' && x.module === 'closing'));
   assert.equal(err.phase, 'import (page closing)');
 });
+
+// The viewer's pane is another origin's frame. Here: same site, another port (Lax cookies still go).
+test('in a frame, a link to another site opens in its own window; in a plain tab the wrapper leaves it alone', async () => {
+  const parent = createServer((req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end(`<iframe src="${origin}/w/w/" width="800" height="600"></iframe>`); });
+  await new Promise((r) => parent.listen(0, '127.0.0.1', r));
+  const viewer = await context.newPage();
+  try {
+    await viewer.goto(`http://127.0.0.1:${parent.address().port}/`);
+    const frame = await until('the framed wisp', async () => viewer.frames().find((f) => f.url().startsWith(`${origin}/w/w/`)));
+    await until('the framed wrapper', () => frame.evaluate(() => Boolean(document.querySelector('mist-chrome'))));
+    const probe = async (target) => target.evaluate(() => {
+      globalThis.opened = [];
+      window.open = (...args) => { globalThis.opened.push(args); return null; };
+      const a = document.body.appendChild(document.createElement('a'));
+      a.id = 'out';
+      a.href = 'https://example.org/somewhere';
+      a.textContent = 'a link elsewhere';
+      a.style.cssText = 'display:block;position:fixed;top:0;left:0;padding:20px;background:#fff;z-index:2147483646';
+      globalThis.prevented = null;
+      // Registered after the wrapper's: sees whether it acted, then keeps the page here.
+      document.addEventListener('click', (ev) => { globalThis.prevented = ev.defaultPrevented; ev.preventDefault(); });
+    });
+    await probe(frame);
+    await frame.click('#out');
+    const framed = await frame.evaluate(() => ({ opened: globalThis.opened, prevented: globalThis.prevented, at: location.pathname }));
+    assert.deepEqual(framed.opened, [['https://example.org/somewhere', '_blank', 'noopener,noreferrer']]);
+    assert.equal(framed.prevented, true);
+    assert.equal(framed.at, '/w/w/');
+    await probe(page);
+    await page.click('#out');
+    const plain = await page.evaluate(() => ({ opened: globalThis.opened, prevented: globalThis.prevented }));
+    assert.deepEqual(plain.opened, [], 'a plain tab opens nothing');
+    assert.equal(plain.prevented, false, 'and leaves the click to the page');
+    await page.evaluate(() => document.getElementById('out').remove());
+  } finally {
+    await viewer.close();
+    parent.close();
+  }
+});
+

@@ -358,6 +358,22 @@ document.addEventListener('freeze', () => send({ t: 'frozen', frozen: true }));
 document.addEventListener('resume', () => send({ t: 'frozen', frozen: false }));
 addEventListener('pagehide', () => { pageGoing = true; });
 
+// In someone else's frame (an agent harness's pane), a link to another site would take the
+// frame away from the wisp: it opens in a window of its own instead. Modules that handle
+// their links themselves have done so by the time the click reaches the document.
+if (window.top !== window) {
+  document.addEventListener('click', (ev) => {
+    if (ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+    const a = ev.target instanceof Element ? ev.target.closest('a[href]') : null;
+    if (!a || (a.target && a.target !== '_self')) return;
+    let url;
+    try { url = new URL(a.href, location.href); } catch { return; }
+    if (!/^https?:$/.test(url.protocol) || url.origin === location.origin) return;
+    ev.preventDefault();
+    window.open(url.href, '_blank', 'noopener,noreferrer');
+  });
+}
+
 // A page the browser prerendered (to open it faster, should the person go there) is not
 // someone's tab yet: it joins only once it is shown.
 if (document.prerendering) document.addEventListener('prerenderingchange', connect, { once: true });
