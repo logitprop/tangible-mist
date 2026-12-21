@@ -116,8 +116,10 @@ Every wisp keeps an event log (`mist events <wisp>`). What goes right reaches th
 through the backbone: `notify` from backbone code, and, when no backbone code handles them,
 endpoint messages (`message`) and new tabs (`endpoint.new`). What goes wrong comes straight
 from the host: `error`, `endpoint.unresponsive`, `backbone.unresponsive`,
-`backbone.exited`, and messages or joins while the backbone is down. Connects (marked
-`new` for a new tab), disconnects and code pushes are logged without waking.
+`backbone.exited`, and messages or joins while the backbone is down. So does
+`outside.code`, the first time a module loads a script from another site: that is allowed,
+but the agent should know. Connects (marked `new` for a new tab), disconnects and code
+pushes are logged without waking.
 
 Waking events are batched: delivery waits for 1.5 s of quiet, or at most 8 s. Then the
 wisp's notify command runs once per batch with `/bin/sh -c`, with the undelivered events

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { randomBytes, createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { describeError } from '../shared/errors.mjs';
-import { capError } from '../shared/limits.mjs';
+import { capError, capOutside } from '../shared/limits.mjs';
 import { send as sendPush } from './webpush.mjs';
 import { config } from './config.mjs';
 import { EdgeLink, checkEdgeConfig } from './edge-link.mjs';
@@ -426,6 +426,7 @@ export class Wisp {
       case 'push.subscribe': this.subscribe(ep, m.subscription); break;
       case 'push.unsubscribe': this.unsubscribe(m.endpoint); break;
       case 'error': this.log('error', { ...capError(m), source: 'endpoint', endpoint: ep.id, identity: ep.identity, ...this.untrusted }); break;
+      case 'outside': this.outsideCode(ep, capOutside(m)); break;
       case 'module.status': ep.status[m.name] = statusOf(m); this.save(null, ep); break;
       case 'msg': {
         const from = { endpoint: ep.id, identity: ep.identity, module: m.module };
@@ -436,6 +437,23 @@ export class Wisp {
       }
       case 'eval.result': this.settle(m); break;
     }
+  }
+
+  // A tab runs a script from another site. That is allowed, but its answer has the page's
+  // full rights, so the agent is woken once for each module and site; later only the log says so.
+  outsideCode(ep, what) {
+    if (!what) return;
+    const known = (this.meta.outside ??= []);
+    const key = `${what.module ?? ''} ${what.site}`;
+    const first = !known.includes(key) && known.length < 200;
+    if (first) {
+      known.push(key);
+      this.save('wisp');
+    }
+    this.log('outside.code', {
+      ...what, endpoint: ep.id, identity: ep.identity, ...this.untrusted,
+      ...(first ? { detail: 'unchecked code with full rights in the page; see Libraries in docs/agents.txt' } : {}),
+    }, { wake: first });
   }
 
   // ---- what the agent can do
@@ -701,6 +719,7 @@ export class Wisp {
 function groupKey(e) {
   switch (e.type) {
     case 'error': return `error|${e.source}|${e.module ?? ''}|${e.name}: ${e.message}`;
+    case 'outside.code': return `outside.code|${e.module ?? ''}|${e.site}`;
     case 'message': return `message|${e.endpoint}|${e.module ?? ''}`;
     case 'notify': return `notify|${e.module ?? ''}|${e.title}`;
     case 'code.pushed': return `code|${e.target}|${e.name}`;

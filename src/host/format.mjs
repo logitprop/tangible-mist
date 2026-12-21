@@ -16,6 +16,7 @@ export function formatEvent(e, { stackLines = 3, maxData = 400 } = {}) {
     case 'endpoint.new':
     case 'endpoint.connected': body = `${who} ${brief(e.caps, 200)}`; break;
     case 'code.pushed': body = `${e.target} ${e.name}@${e.version} by ${e.by}`; break;
+    case 'outside.code': body = `${who}${mod} imports ${e.url}${e.detail ? ` (${e.detail})` : ''}`; break;
     default: body = [who, mod.trim(), e.detail].filter(Boolean).join(' ');
   }
   // Text a member's tab wrote (behind an edge: anyone the edge let in, or the edge itself).

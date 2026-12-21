@@ -10,6 +10,18 @@ export function capError(m) {
   return out;
 }
 
+// What a tab says of a script it loaded from another site; null if that makes no sense.
+export function capOutside(m) {
+  const url = String(m?.url ?? '').slice(0, 500);
+  if (!/^https?:/.test(url) || !URL.canParse(url)) return null;
+  return {
+    url,
+    site: new URL(url).origin,
+    ...(m.module != null ? { module: String(m.module).slice(0, TEXT.module) } : {}),
+    ...(Number.isFinite(m.version) ? { version: m.version } : {}),
+  };
+}
+
 // A token bucket: take(n) is false once more than `perSecond` (with bursts up to `burst`)
 // have been taken.
 export function bucket(perSecond, burst) {

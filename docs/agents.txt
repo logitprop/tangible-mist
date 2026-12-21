@@ -138,8 +138,9 @@ Constraints of the browser:
   Anything else can come from a public server (import * as d3 from 'https://esm.sh/d3'),
   but then that server's answer runs with the page's full rights, unchecked, every time
   the page loads: it can read the wisp and speak as the person in it. Name an exact
-  version, and for a wisp that matters add the library to the host instead. Behind an
-  edge the page's policy refuses outside servers altogether.
+  version, and for a wisp that matters add the library to the host instead. It is allowed,
+  but you hear of it: outside.code (see EVENTS). Behind an edge, and on a public host, the
+  page's policy refuses outside servers altogether.
 - Modules cannot import each other. Share through globals (globalThis.store) and load
   the provider first: modules mount in the order they were first pushed.
 - An old version's code is never freed from the page's module map. Harmless at the
@@ -164,6 +165,10 @@ What goes right reaches you through the backbone: notify (from backbone code), a
 backbone code handles them, message (a tab's message) and endpoint.new (a new tab).
 What goes wrong comes straight from the host: error, endpoint.unresponsive,
 backbone.unresponsive, backbone.exited, and messages or new tabs while the backbone is down.
+So does outside.code, the first time a module's page loads a script from another site (site,
+url, and the module if it was just loading or mounting); after that the same module and site
+are only logged. The browser reports it, so it covers imports and script tags, not text a
+module fetches and evals, nor what a worker imports.
 Logged without waking: endpoint.connected (with new: true for a new tab) / disconnected,
 code.pushed / removed, *.responsive, endpoint.asleep / awake, backbone.restarted,
 send.dropped.

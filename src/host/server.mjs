@@ -11,7 +11,7 @@ import { config, agentToken } from './config.mjs';
 import { vapidKeys } from './webpush.mjs';
 import { coreKey } from './edge-link.mjs';
 import {
-  FRAMEWORK_FILES, SERVICE_WORKER, script, page as webPage, shellBody, shellHead, joinPage, appOf, sendManifest, sendIcon,
+  FRAMEWORK_FILES, SERVICE_WORKER, script, WATCH_SCRIPTS, page as webPage, shellBody, shellHead, joinPage, appOf, sendManifest, sendIcon,
   sessionCookie, cookie, send, redirect, pathParts, text, json,
 } from '../shared/web.mjs';
 import { sendLib } from '../shared/libs.mjs';
@@ -83,6 +83,7 @@ export function startServer() {
         if (!session) return page(res, 403, 'Not invited', '<p>Open the invite link you were given to join this wisp.</p>');
         return page(res, 200, appOf(wisp.id, wisp.meta.app).name, shellBody(), {
           bare: true, shell: true, head: shellHead(wisp.id, wisp.meta.app, { credentials: config.strict }),
+          headers: config.csp ? {} : { 'content-security-policy-report-only': WATCH_SCRIPTS },
         });
       }
     }

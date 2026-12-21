@@ -77,6 +77,19 @@ function reportError(err, extra = {}) {
 addEventListener('error', (ev) => reportError(ev.error ?? ev.message, { phase: 'uncaught' }));
 addEventListener('unhandledrejection', (ev) => reportError(ev.reason, { phase: 'unhandledrejection' }));
 
+// Code from another site runs, and the host hears of it: once per page for each module and
+// site. The browser does not say which script asked. While a module loads or mounts it is
+// taken to be that one; later only the site is known.
+let loading = null;
+const outside = new Set();
+addEventListener('securitypolicyviolation', (ev) => {
+  if (ev.disposition !== 'report' || !/^https?:/.test(ev.blockedURI)) return;
+  const key = `${loading?.module ?? ''} ${new URL(ev.blockedURI).origin}`;
+  if (outside.has(key)) return;
+  outside.add(key);
+  send({ t: 'outside', module: loading?.module, version: loading?.version, url: ev.blockedURI });
+});
+
 function send(msg) {
   if (ws?.readyState === WebSocket.OPEN && welcomed) ws.send(JSON.stringify(msg));
   else if (outbox.length < 500) outbox.push(msg);
@@ -148,11 +161,12 @@ function handle(msg) {
 }
 
 function enqueue(fn) {
-  loadQueue = loadQueue.then(fn).catch((err) => reportError(err, { phase: 'framework' }));
+  loadQueue = loadQueue.then(fn).catch((err) => reportError(err, { phase: 'framework' })).finally(() => { loading = null; });
   return loadQueue;
 }
 
 async function install(name, version, code) {
+  loading = { module: name, version };
   const load = () => {
     const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
     urlToModule.set(url, { module: name, version });

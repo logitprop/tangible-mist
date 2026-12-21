@@ -16,6 +16,11 @@ export const PUBLIC_CSP = "default-src 'self'; script-src 'self' blob: 'unsafe-e
   + "img-src 'self' data: blob:; media-src 'self' blob: data:; font-src 'self' blob: data:; connect-src 'self'; "
   + "object-src 'none'; worker-src 'self' blob:; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
+// Where no such policy holds, modules may import from anywhere. This one blocks nothing: it
+// makes the browser tell the page of each script from another site, the page tells the
+// host, and the agent hears of it (outside.code).
+export const WATCH_SCRIPTS = "script-src 'self' blob: data: 'unsafe-inline' 'unsafe-eval'";
+
 // The same policy with another frame-ancestors list.
 export function framedBy(csp, ancestors) {
   return csp.replace(/frame-ancestors [^;]*/, `frame-ancestors ${ancestors}`);
