@@ -16,6 +16,7 @@ import {
   FRAMEWORK_FILES, SERVICE_WORKER, script, page as webPage, shellBody, shellHead, joinPage, appOf, sendManifest, sendIcon,
   sessionCookie, cookie, pathParts, framedBy,
 } from '../shared/web.mjs';
+import { sendLib } from '../shared/libs.mjs';
 
 const AUTH_WAIT_MS = 10000;
 const HELLO_WAIT_MS = 10000;
@@ -89,6 +90,7 @@ export function startEdge() {
     const parts = pathParts(req.url);
     const get = req.method === 'GET' || req.method === 'HEAD';
     if (get && parts[0] === '_' && parts.length === 2 && Object.hasOwn(FRAMEWORK_FILES, parts[1])) return script(res, FRAMEWORK_FILES[parts[1]]);
+    if (sendLib(req, res, parts)) return;
     if (parts[0] !== 'w' || parts[1] !== cfg.wisp) return notFound(res);
     if (get && parts[2] === 'sw.js' && parts.length === 3) return script(res, SERVICE_WORKER);
     if (parts[2] === 'join' && parts.length === 4) return join_(req, res, parts[3], claims);

@@ -135,10 +135,11 @@ test('a stranger reaches only the join flow and the fixed files', async () => {
   const status = async (path, init) => (await fetch(edgeUrl + path, { redirect: 'manual', ...init })).status;
   assert.equal(await status('/_/boot.js'), 200);
   assert.equal(await status('/_/errors.mjs'), 200);
+  assert.equal(await status('/_/lib/marked@15/marked.esm.js'), 200);
   assert.equal(await status('/w/fam/sw.js'), 200);
   assert.equal(await status('/w/fam/join/not-a-token'), 410);
   assert.equal(await status('/w/fam/'), 403);
-  for (const path of ['/', '/w/fam', '/w/fam/manifest.webmanifest', '/w/fam/icon.svg', '/w/other/', '/api/wisps', '/link', '/_/sw.js', '/_/toString', '/w/fam/%E0%A4%A']) {
+  for (const path of ['/', '/w/fam', '/w/fam/manifest.webmanifest', '/w/fam/icon.svg', '/w/other/', '/api/wisps', '/link', '/_/sw.js', '/_/toString', '/_/lib', '/_/lib/ws/index.js', '/w/fam/%E0%A4%A']) {
     assert.equal(await status(path), 404, path);
   }
   assert.equal(await status('/w/fam/', { method: 'POST' }), 404);

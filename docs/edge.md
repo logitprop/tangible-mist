@@ -37,8 +37,8 @@ flowchart LR
 
 ## What the edge does
 
-1. **Serves the fixed files** (the tab wrapper, the error reporter, the service worker)
-   from its own build. The core cannot change them over the link.
+1. **Serves the fixed files** (the tab wrapper, the error reporter, the service worker, the
+   libraries under `/_/lib/`) from its own build. The core cannot change them over the link.
 2. **Owns invites and sessions.** The core makes an invite token, keeps it, and sends the
    edge only its hash, the identity and the expiry. The join flow runs on the edge: opening
    the link shows a button, the click redeems it, and the edge sets a session cookie whose

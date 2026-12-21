@@ -14,6 +14,7 @@ import {
   FRAMEWORK_FILES, SERVICE_WORKER, script, page as webPage, shellBody, shellHead, joinPage, appOf, sendManifest, sendIcon,
   sessionCookie, cookie, send, redirect, pathParts, text, json,
 } from '../shared/web.mjs';
+import { sendLib } from '../shared/libs.mjs';
 
 const page = (res, status, title, body, opts = {}) => webPage(res, status, title, body, { ...opts, csp: config.csp, frameAncestors: config.frameAncestors });
 
@@ -54,6 +55,7 @@ export function startServer() {
     const parts = pathParts(req.url);
 
     if (parts[0] === '_' && Object.hasOwn(FRAMEWORK_FILES, parts[1]) && parts.length === 2) return script(res, FRAMEWORK_FILES[parts[1]]);
+    if (sendLib(req, res, parts)) return;
 
     if (parts[0] === 'w' && parts[1]) {
       // A wisp with an edge is reached only through its edge.

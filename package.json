@@ -16,6 +16,8 @@
     "node": ">=22"
   },
   "dependencies": {
+    "katex": "0.19.1",
+    "marked": "15.0.12",
     "ws": "8.23.1"
   },
   "devDependencies": {
