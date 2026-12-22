@@ -7,7 +7,7 @@
 # The proxy sends browsers to port 5285; only the wisp's core may reach 5287.
 # The same image runs a whole host with: node bin/mist.mjs serve (MIST_PROFILE=public).
 # The official image, by digest (Dependabot proposes updates).
-FROM node:26-slim@sha256:733cc443cf6497f7bbaa3e522c0367f36a806b53713eae68cbc28bfbc5e8849b
+FROM node:26-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e
 WORKDIR /app
 # Node 25+ ships no corepack; npm only bootstraps a pinned pnpm, which does the install.
 COPY package.json pnpm-lock.yaml ./
