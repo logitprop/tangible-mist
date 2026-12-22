@@ -12,7 +12,12 @@ import { send as sendPush } from './webpush.mjs';
 import { config } from './config.mjs';
 import { EdgeLink, checkEdgeConfig } from './edge-link.mjs';
 
-const BACKBONE_SILENT_MS = 5000;
+// A silent backbone is noted soon, but wakes the agent only once it has been silent for long.
+// On an overloaded machine every backbone stalls for some seconds, up to a minute, and
+// recovers; waking all their agents at that moment adds to the load. Settable for tests.
+const BACKBONE_SILENT_MS = Number(process.env.MIST_QUIET_BACKBONE_MS ?? 5000);
+const BACKBONE_STUCK_MS = Number(process.env.MIST_STUCK_BACKBONE_MS ?? 60000);
+const CHECK_MS = 1000;
 // How long a tab may be quiet before it is pinged: visible, and hidden (browsers slow the
 // timers of hidden tabs). Settable for tests.
 const ENDPOINT_SILENT_MS = Number(process.env.MIST_QUIET_VISIBLE_MS ?? 8000);
@@ -57,7 +62,8 @@ export class Wisp {
     this.saveTimers = new Map();
     this.notifyState = { timer: null, firstPending: null, running: false, again: false, failures: 0 };
     this.startBackbone();
-    this.beatTimer = setInterval(() => this.checkBeats(), 1000);
+    this.lastCheck = Date.now();
+    this.beatTimer = setInterval(() => this.checkBeats(), CHECK_MS);
     if (this.events.some((e) => e.id > this.meta.delivered && e.wake)) this.pokeNotifier();
     this.link = this.meta.edge ? new EdgeLink(this, this.meta.edge) : null;
   }
@@ -184,8 +190,9 @@ export class Wisp {
       },
     });
     this.worker = w;
-    this.backboneBeat = Date.now();
+    this.backboneQuiet = 0; // ms without a heartbeat while the host itself was running
     this.backboneSilent = false;
+    this.backboneStuck = false;
     w.on('message', (m) => this.fromBackbone(m));
     w.on('error', (err) => this.log('error', { source: 'backbone', phase: 'fatal', ...describeError(err) }));
     w.on('exit', (code) => {
@@ -209,9 +216,10 @@ export class Wisp {
   }
 
   fromBackbone(m) {
-    this.backboneBeat = Date.now();
+    this.backboneQuiet = 0;
     if (this.backboneSilent) {
       this.backboneSilent = false;
+      this.backboneStuck = false;
       this.log('backbone.responsive', {}, { wake: false });
     }
     switch (m.t) {
@@ -281,9 +289,18 @@ export class Wisp {
 
   checkBeats() {
     const now = Date.now();
-    if (this.worker && !this.backboneSilent && now - this.backboneBeat > BACKBONE_SILENT_MS) {
+    // A check counts for its second at most. When it comes late, the host itself was held up
+    // (load, a sleeping machine) with heartbeats unread: that says nothing of the backbone.
+    this.backboneQuiet += Math.min(now - this.lastCheck, CHECK_MS);
+    this.lastCheck = now;
+    const quiet = `no heartbeat for ${Math.round(this.backboneQuiet / 1000)}s`;
+    if (this.worker && !this.backboneSilent && this.backboneQuiet > BACKBONE_SILENT_MS) {
       this.backboneSilent = true;
-      this.log('backbone.unresponsive', { detail: `no heartbeat for ${Math.round((now - this.backboneBeat) / 1000)}s` });
+      this.log('backbone.unresponsive', { detail: quiet }, { wake: false });
+    }
+    if (this.worker && !this.backboneStuck && this.backboneQuiet > BACKBONE_STUCK_MS) {
+      this.backboneStuck = true;
+      this.log('backbone.unresponsive', { detail: `${quiet}: stuck?` });
     }
     for (const ep of this.endpoints.values()) {
       if (!ep.socket || ep.silent || ep.asleep || ep.frozen || ep.probing) continue;
@@ -307,7 +324,7 @@ export class Wisp {
     const onPong = () => {
       clearTimeout(timer);
       ep.probing = false;
-      if (ep.socket !== sock) return;
+      if (ep.socket !== sock || ep.lastBeat >= now) return; // gone, or heard from meanwhile
       if (ep.hidden) {
         ep.asleep = true;
         this.log('endpoint.asleep', { endpoint: ep.id, identity: ep.identity, detail: `hidden, and no heartbeat for ${quiet}s though the page answers pings: the browser is holding its code back` }, { wake: false });
@@ -319,7 +336,7 @@ export class Wisp {
     const timer = setTimeout(() => {
       sock.off('pong', onPong);
       ep.probing = false;
-      if (ep.socket !== sock) return;
+      if (ep.socket !== sock || ep.lastBeat >= now) return; // gone, or heard from meanwhile
       ep.asleep = true;
       this.log('endpoint.asleep', { endpoint: ep.id, identity: ep.identity, detail: `no heartbeat for ${quiet}s and no answer to a ping: suspended, asleep or offline` }, { wake: false });
     }, PING_WAIT_MS);
