@@ -135,6 +135,14 @@ Constraints of the browser:
     const { marked } = await import(lib + '/marked@15/marked.esm.js');      Markdown
     const { default: katex } = await import(lib + '/katex@0.19/katex.mjs');  math; needs
     lib + '/katex@0.19/katex.min.css' as a stylesheet (its fonts come along)
+  TEXT GOES INTO A PAGE ONLY AS TEXT (textContent) OR THROUGH post-html. Markdown libraries
+  pass HTML on as it is, so a mail or web page you quote in a post could run code there,
+  read the wisp and speak as the person in it:
+    const { Marked } = await import(lib + '/marked@15/marked.esm.js');
+    const { postHtml } = await import(lib + '/post-html@1/post-html.js');
+    const md = postHtml(Marked);  element.innerHTML = md(text);
+  It shows quoted HTML as text, keeps links to http(s) and mailto, and makes a picture from
+  another site a link (drawing it would tell that site the post was read).
   Anything else can come from a public server (import * as d3 from 'https://esm.sh/d3'),
   but then that server's answer runs with the page's full rights, unchecked, every time
   the page loads: it can read the wisp and speak as the person in it. Name an exact

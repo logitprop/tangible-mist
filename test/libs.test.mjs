@@ -33,8 +33,8 @@ after(async () => {
 
 test('each path names the release line that is installed', () => {
   const lines = new Set(LIB_PATHS.map((p) => p.split('/')[0]));
-  assert.deepEqual([...lines].sort(), ['katex@0.19', 'marked@15']);
-  for (const line of lines) {
+  assert.deepEqual([...lines].sort(), ['katex@0.19', 'marked@15', 'post-html@1']);
+  for (const line of ['katex@0.19', 'marked@15']) {
     const [name, wanted] = line.split('@');
     const { version } = JSON.parse(readFileSync(`node_modules/${name}/package.json`, 'utf8'));
     assert.ok(version.startsWith(`${wanted}.`), `${line} serves ${version}`);

@@ -106,8 +106,9 @@ cleanup gets `'swap'` or `'remove'` too. With no `onMessage` handler
 installed, endpoint messages go to the agent as they are.
 
 Modules have full rights in their page or worker, deliberately. So does whatever they
-import: the host serves a few libraries itself, pinned by hash (`marked` and `katex`, at
-`/_/lib/…`, see `src/shared/libs.mjs`). A module can also import from any URL (for example
+import: the host serves a few libraries itself (at `/_/lib/…`, see `src/shared/libs.mjs`):
+`marked` and `katex`, pinned by hash, and `post-html`, which makes Markdown safe to put into
+a page. A module can also import from any URL (for example
 `https://esm.sh/d3`), which trusts that server with the page.
 
 ## Events
