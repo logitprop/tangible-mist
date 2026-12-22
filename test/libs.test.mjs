@@ -23,7 +23,7 @@ before(async () => {
   host = spawn(process.execPath, ['bin/mist.mjs', 'serve'], { env, stdio: ['ignore', 'pipe', 'inherit'] });
   await new Promise((r) => host.stdout.once('data', r));
   await mist('wisp', 'demo');
-  browser = await chromium.launch();
+  browser = await chromium.launch({ args: ['--disable-gpu'] });
 });
 after(async () => {
   await browser?.close();

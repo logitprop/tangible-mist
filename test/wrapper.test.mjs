@@ -46,7 +46,7 @@ before(async () => {
   await startHost();
   token = readFileSync(join(stateDir, 'agent-token'), 'utf8').trim();
   await api('POST', '/api/wisps', { id: 'w' });
-  browser = await chromium.launch();
+  browser = await chromium.launch({ args: ['--disable-gpu'] });
   context = await browser.newContext();
   page = await context.newPage();
   const { url } = await api('POST', '/api/wisps/w/invites', { identity: { name: 'Ann' } });

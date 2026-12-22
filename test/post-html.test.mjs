@@ -31,7 +31,8 @@ before(async () => {
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   origin = `http://127.0.0.1:${server.address().port}`;
-  browser = await playwright[process.env.MIST_TEST_BROWSER ?? 'chromium'].launch();
+  const engine = process.env.MIST_TEST_BROWSER ?? 'chromium';
+  browser = await playwright[engine].launch(engine === 'chromium' ? { args: ['--disable-gpu'] } : {});
   page = await browser.newPage();
   await page.route((url) => url.origin !== origin, (route) => route.abort());
   await page.goto(origin);

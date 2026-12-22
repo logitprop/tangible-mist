@@ -80,7 +80,7 @@ before(async () => {
   await mist('wisp', 'fam');
   await mist('link', 'fam', `ws://127.0.0.1:${edge.link}/link`, '--key', edgeKey, '--public-url', edgeUrl);
   await until('the link', async () => (await overview()).edge?.connected);
-  browser = await chromium.launch();
+  browser = await chromium.launch({ args: ['--disable-gpu'] });
 });
 
 after(async () => {

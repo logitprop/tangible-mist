@@ -41,7 +41,8 @@ before(async () => {
   host = spawn(process.execPath, ['bin/mist.mjs', 'serve'], { env, stdio: ['ignore', 'pipe', 'inherit'] });
   await new Promise((r) => host.stdout.once('data', r));
   await mist('wisp', 'demo', '--notify', `cat >> '${sink}'; echo >> '${sink}'`);
-  browser = await playwright[process.env.MIST_TEST_BROWSER ?? 'chromium'].launch();
+  const engine = process.env.MIST_TEST_BROWSER ?? 'chromium';
+  browser = await playwright[engine].launch(engine === 'chromium' ? { args: ['--disable-gpu'] } : {});
   page = await browser.newPage();
   await page.goto((await mist('invite', 'demo', '--name', 'Alice')).trim());
   await page.click('button');

@@ -25,7 +25,7 @@ test('the service worker shows a pushed message', async () => {
   host = spawn(process.execPath, ['bin/mist.mjs', 'serve'], { env, stdio: ['ignore', 'pipe', 'inherit'] });
   await new Promise((r) => host.stdout.once('data', r));
   mist('wisp', 'fam');
-  browser = await chromium.launch({ channel: 'chromium' });
+  browser = await chromium.launch({ channel: 'chromium', args: ['--disable-gpu'] });
   const context = await browser.newContext();
   await context.grantPermissions(['notifications'], { origin });
   const page = await context.newPage();

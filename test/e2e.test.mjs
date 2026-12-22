@@ -49,7 +49,7 @@ before(async () => {
   await startHost();
   token = readFileSync(join(stateDir, 'agent-token'), 'utf8').trim();
   await api('POST', '/api/wisps', { id: 'demo', notify: `cat >> '${sink}'; echo >> '${sink}'` });
-  browser = await chromium.launch();
+  browser = await chromium.launch({ args: ['--disable-gpu'] });
 });
 
 after(async () => {
