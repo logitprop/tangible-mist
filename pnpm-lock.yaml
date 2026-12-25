@@ -12,8 +12,8 @@ importers:
         specifier: 0.19.1
         version: 0.19.1
       marked:
-        specifier: 15.0.12
-        version: 15.0.12
+        specifier: 18.4.4
+        version: 18.4.4
       ws:
         specifier: 8.23.4
         version: 8.23.4
@@ -37,9 +37,9 @@ packages:
     resolution: {integrity: sha512-jG8uKntjSEcm2EpQOh0XturpPuuC9r3Sq5HLHdsFdWZT27E672SF19QEi+of0/YeOy15lDgRhKvr5614uRrEfA==}
     hasBin: true
 
-  marked@15.0.12:
-    resolution: {integrity: sha512-8dD6FusOQSrpv9Z1rdNMdlSgQOIP880DHqnohobOmYLElGEqAL/JvxvuxZO16r4HtjTlfPRDC1hbvxC9dPN2nA==}
-    engines: {node: '>= 18'}
+  marked@18.4.4:
+    resolution: {integrity: sha512-ckL5Z3LCJOwBqkBvc8CyXeLTQEuudO3UPs7aqAt//ffRQX8vsX/T5aIHmyl4ppMXUwQbZCRzGCQVtlYRgPbGkA==}
+    engines: {node: '>= 20'}
     hasBin: true
 
   playwright-core@1.62.1:
@@ -75,7 +75,7 @@ snapshots:
     dependencies:
       commander: 15.1.0
 
-  marked@15.0.12: {}
+  marked@18.4.4: {}
 
   playwright-core@1.62.1: {}
 

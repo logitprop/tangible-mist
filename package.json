@@ -17,7 +17,7 @@
   },
   "dependencies": {
     "katex": "0.19.1",
-    "marked": "15.0.12",
+    "marked": "18.4.4",
     "ws": "8.23.4"
   },
   "devDependencies": {
