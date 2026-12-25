@@ -218,8 +218,7 @@ test('the loop: join, push, swap, message, errors, reload, hangs', async (t) => 
   });
 
   await t.test('an offline endpoint can be forgotten, a connected one cannot', async () => {
-    const gone = (await api('GET', '/api/wisps/demo')).endpoints.find((e) => e.identity?.name === 'Second');
-    assert.equal(gone.connected, false);
+    const gone = await until('the closed tab to be offline', async () => (await api('GET', '/api/wisps/demo')).endpoints.find((e) => e.identity?.name === 'Second' && !e.connected));
     await api('DELETE', `/api/wisps/demo/${gone.id}`);
     assert.ok(!(await api('GET', '/api/wisps/demo')).endpoints.some((e) => e.id === gone.id));
     await assert.rejects(api('DELETE', `/api/wisps/demo/${ep}`), /409/);

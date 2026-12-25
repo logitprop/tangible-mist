@@ -201,11 +201,23 @@ test('in a frame, a link to another site opens in its own window; in a plain tab
     assert.deepEqual(framed.opened, [['https://example.org/somewhere', '_blank', 'noopener,noreferrer']]);
     assert.equal(framed.prevented, true);
     assert.equal(framed.at, '/w/w/');
+    // Which links leave the page: other sites and apps; not its own pages, nor what it made.
+    const asks = await frame.evaluate((links) => links.map((href) => {
+      globalThis.opened = [];
+      document.getElementById('out').setAttribute('href', href);
+      document.getElementById('out').click();
+      return [href, globalThis.opened[0]?.[0] ?? null, globalThis.prevented];
+    }), ['someapp://notes/node/user:a-1', 'mailto:a@example.org', '/w/w/', '#part', 'blob:null/1', 'data:text/plain,x', 'javascript:void 0']);
+    assert.deepEqual(asks, [
+      ['someapp://notes/node/user:a-1', 'someapp://notes/node/user:a-1', true], ['mailto:a@example.org', 'mailto:a@example.org', true],
+      ['/w/w/', null, false], ['#part', null, false], ['blob:null/1', null, false], ['data:text/plain,x', null, false], ['javascript:void 0', null, false]]);
     await probe(page);
     await page.click('#out');
     const plain = await page.evaluate(() => ({ opened: globalThis.opened, prevented: globalThis.prevented }));
     assert.deepEqual(plain.opened, [], 'a plain tab opens nothing');
     assert.equal(plain.prevented, false, 'and leaves the click to the page');
+    const app = await page.evaluate(() => { document.getElementById('out').href = 'someapp://x'; document.getElementById('out').click(); return [globalThis.opened, globalThis.prevented]; });
+    assert.deepEqual(app, [[], false], 'an app link too');
     await page.evaluate(() => document.getElementById('out').remove());
   } finally {
     await viewer.close();

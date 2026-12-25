@@ -373,8 +373,10 @@ document.addEventListener('resume', () => send({ t: 'frozen', frozen: false }));
 addEventListener('pagehide', () => { pageGoing = true; });
 
 // In someone else's frame (an agent harness's pane), a link to another site would take the
-// frame away from the wisp: it opens in a window of its own instead. Modules that handle
-// their links themselves have done so by the time the click reaches the document.
+// frame away from the wisp, and a link to an app (mailto:, someapp:) may simply be dropped:
+// both ask for a window of their own instead, which the program around the frame can pass
+// on. Modules that handle their links themselves have done so by the time the click reaches
+// the document. What the page itself made or runs (blob:, data:, javascript:) stays its own.
 if (window.top !== window) {
   document.addEventListener('click', (ev) => {
     if (ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
@@ -382,7 +384,7 @@ if (window.top !== window) {
     if (!a || (a.target && a.target !== '_self')) return;
     let url;
     try { url = new URL(a.href, location.href); } catch { return; }
-    if (!/^https?:$/.test(url.protocol) || url.origin === location.origin) return;
+    if (/^(blob|data|javascript|about):$/.test(url.protocol) || (/^https?:$/.test(url.protocol) && url.origin === location.origin)) return;
     ev.preventDefault();
     window.open(url.href, '_blank', 'noopener,noreferrer');
   });
