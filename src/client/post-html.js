@@ -8,12 +8,17 @@
 //     import(`${lib}/marked@15/marked.esm.js`), import(`${lib}/post-html@1/post-html.js`)]);
 //   const md = postHtml(Marked);
 //   element.innerHTML = md(text);
+// Links go to web pages and mail addresses. A board that also wants links into an app of its
+// person's names them, as narrowly as it can, since a post may quote a stranger's text:
+//   const md = postHtml(Marked, { appLink: (href) => /^someapp:\/\/note\/[\w-]{1,64}$/.test(href) });
 const ELEMENTS = {
   a: ['href', 'title'], img: ['src', 'alt', 'title'], code: ['class'], ol: ['start'], th: ['align'], td: ['align'], input: ['type', 'checked', 'disabled'],
   p: [], br: [], hr: [], em: [], strong: [], del: [], pre: [], blockquote: [], ul: [], li: [], h1: [], h2: [], h3: [], h4: [], h5: [], h6: [],
   table: [], thead: [], tbody: [], tr: [],
 };
 const opensAPage = (href) => { try { return /^(https?|mailto):$/.test(new URL(href, location.href).protocol); } catch { return false; } };
+// Schemes that run or show something in the page itself: no board can let these through.
+const inThePage = (href) => { try { return /^(javascript|vbscript|data|blob|file|filesystem|about|view-source):$/.test(new URL(href, location.href).protocol); } catch { return true; } };
 const FINE = {
   href: opensAPage,
   src: (value) => /^data:image\/(png|jpeg|gif|webp);base64,[a-z0-9+/=]*$/i.test(value),
@@ -25,7 +30,7 @@ const FINE = {
 const plain = (text) => String(text ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
 /** Copies `from`'s children into `to`, element by element; anything not listed leaves its text only. */
-function copyListed(from, to) {
+function copyListed(from, to, appLink) {
   for (const node of from.childNodes) {
     if (node.nodeType === 3) { to.append(node.data); continue; }
     if (node.nodeType !== 1) continue;
@@ -35,26 +40,27 @@ function copyListed(from, to) {
     const copy = to.ownerDocument.createElement(name);
     for (const attribute of ELEMENTS[name]) {
       const value = node.getAttribute(attribute);
-      if (value !== null && (FINE[attribute]?.(value) ?? true)) copy.setAttribute(attribute, value);
+      const fine = (FINE[attribute]?.(value) ?? true) || (name === 'a' && attribute === 'href' && !inThePage(value) && appLink(value) === true);
+      if (value !== null && fine) copy.setAttribute(attribute, value);
     }
     if (name === 'img' && !copy.hasAttribute('src')) { to.append(node.getAttribute('alt') ?? ''); continue; }
     if (name === 'input' && !copy.hasAttribute('type')) continue;
     // A link that opens no page is its words.
-    if (name === 'a' && !copy.hasAttribute('href')) { copyListed(node, to); continue; }
+    if (name === 'a' && !copy.hasAttribute('href')) { copyListed(node, to, appLink); continue; }
     if (name === 'input') copy.setAttribute('disabled', '');
-    copyListed(node, copy);
+    copyListed(node, copy, appLink);
     to.append(copy);
   }
 }
 
 /** The parser's document and the copy's are inert: nothing in them loads or runs. */
-export function listedHtml(html) {
+export function listedHtml(html, { appLink = () => false } = {}) {
   const to = document.implementation.createHTMLDocument('').createElement('div');
-  copyListed(new DOMParser().parseFromString(html, 'text/html').body, to);
+  copyListed(new DOMParser().parseFromString(html, 'text/html').body, to, appLink);
   return to.innerHTML;
 }
 
-export function postHtml(Marked) {
+export function postHtml(Marked, { appLink = () => false } = {}) {
   const markdown = new Marked({ breaks: true, renderer: {
     html: ({ text }) => plain(text),
     // Behind an inline <pre> or <code> the library passes text on as it is.
@@ -65,6 +71,6 @@ export function postHtml(Marked) {
       : opensAPage(href) ? `<a href="${plain(href)}">${plain(text || href)}</a>` : plain(text)),
   } });
   return (text) => {
-    try { return listedHtml(markdown.parse(String(text ?? ''))); } catch { return plain(text); }
+    try { return listedHtml(markdown.parse(String(text ?? '')), { appLink }); } catch { return plain(text); }
   };
 }
