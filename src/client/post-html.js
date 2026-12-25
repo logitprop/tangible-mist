@@ -54,7 +54,7 @@ function copyListed(from, to, appLink) {
 }
 
 /** The parser's document and the copy's are inert: nothing in them loads or runs. */
-export function listedHtml(html, appLink = () => false) {
+export function listedHtml(html, { appLink = () => false } = {}) {
   const to = document.implementation.createHTMLDocument('').createElement('div');
   copyListed(new DOMParser().parseFromString(html, 'text/html').body, to, appLink);
   return to.innerHTML;
@@ -71,6 +71,6 @@ export function postHtml(Marked, { appLink = () => false } = {}) {
       : opensAPage(href) ? `<a href="${plain(href)}">${plain(text || href)}</a>` : plain(text)),
   } });
   return (text) => {
-    try { return listedHtml(markdown.parse(String(text ?? '')), appLink); } catch { return plain(text); }
+    try { return listedHtml(markdown.parse(String(text ?? '')), { appLink }); } catch { return plain(text); }
   };
 }

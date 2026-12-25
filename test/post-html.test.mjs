@@ -94,7 +94,7 @@ test('in the page itself nothing of it runs; from the Markdown library alone it 
 });
 
 test('the last step holds alone: should HTML ever get past the rest, only what is listed comes out', async () => {
-  const raw = [...ATTACKS, '<p onclick=alert(1) style="position:fixed" id=x>p</p>', '<img src="data:image/png;base64,AA" onerror=alert(1)>', '<a href="https://e.test" onclick=alert(1) target=_top>l</a>'];
+  const raw = [...ATTACKS, '<p onclick=alert(1) style="position:fixed" id=x>p</p>', '<img src="data:image/png;base64,AA" onerror=alert(1)>', '<a href="https://e.test" onclick=alert(1) target=_top>l</a>', '<a href="someapp://note/x">l</a>'];
   assert.deepEqual(await page.evaluate((list) => list.map((t) => [t, forbidden(listed(t))]).filter(([, bad]) => bad), raw), []);
   assert.equal(await page.evaluate((list) => live(list.map(listed)), raw), 0);
   assert.equal(await page.evaluate(() => listed('<p id=x>a <u>b</u> <a href="https://e.test/" rel=x>c</a></p>')), '<p>a b <a href="https://e.test/">c</a></p>');
