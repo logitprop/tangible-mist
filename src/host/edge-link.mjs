@@ -197,7 +197,9 @@ export class EdgeLink {
     const sock = typeof m.tab === 'string' ? this.tabs.get(m.tab) : null;
     switch (m.t) {
       case 'open': return this.open(m);
-      case 'frame': if (typeof m.raw === 'string') sock?.emit('message', m.raw); return;
+      // `at`: when the edge took this in, if it had to hold it while the core was away.
+      // (Never later than now: this machine's clock may lag when it has just woken up.)
+      case 'frame': if (typeof m.raw === 'string') sock?.emit('message', m.raw, { queuedAt: Number.isInteger(m.at) && m.at > 0 ? Math.min(m.at, Date.now()) : undefined }); return;
       case 'close': sock?.gone(); return;
       case 'pong': sock?.emit('pong'); return;
       case 'session.new': return this.wisp.sessionFromEdge(m);

@@ -226,7 +226,7 @@ export class Wisp {
       case 'hb': break;
       case 'error': this.log('error', m); break;
       case 'module.status': this.backbone.status[m.name] = statusOf(m); this.save('backbone'); break;
-      case 'forward': this.log('message', { endpoint: m.from.endpoint, identity: m.from.identity, module: m.from.module, data: m.data, ...this.untrusted }); break;
+      case 'forward': this.log('message', { endpoint: m.from.endpoint, identity: m.from.identity, module: m.from.module, data: m.data, ...(m.from.queuedAt ? { queuedAt: m.from.queuedAt } : {}), ...this.untrusted }); break;
       case 'forward-join': this.log('endpoint.new', { endpoint: m.endpoint.id, identity: m.endpoint.identity, caps: m.endpoint.caps }); break;
       case 'notify': this.log('notify', { title: m.title, data: m.data, module: m.module }); break;
       case 'send': {
@@ -358,7 +358,7 @@ export class Wisp {
     const rate = config.rate;
     let tokens = rate?.burst ?? 0;
     let filled = Date.now();
-    ws.on('message', (raw) => {
+    ws.on('message', (raw, how) => { // how.queuedAt: from an edge that held the message
       if (rate) {
         const now = Date.now();
         tokens = Math.min(rate.burst, tokens + ((now - filled) / 1000) * rate.perSecond);
@@ -387,7 +387,7 @@ export class Wisp {
         ep.asleep = false;
         this.log('endpoint.awake', { endpoint: ep.id, identity: ep.identity }, { wake: false });
       }
-      this.fromEndpoint(ep, m);
+      this.fromEndpoint(ep, m, how?.queuedAt);
     });
     ws.on('close', () => {
       clearTimeout(helloTimer);
@@ -435,7 +435,7 @@ export class Wisp {
     return ep;
   }
 
-  fromEndpoint(ep, m) {
+  fromEndpoint(ep, m, queuedAt) {
     switch (m.t) {
       case 'hb': break;
       case 'visibility': ep.hidden = Boolean(m.hidden); break;
@@ -446,7 +446,7 @@ export class Wisp {
       case 'outside': this.outsideCode(ep, capOutside(m)); break;
       case 'module.status': ep.status[m.name] = statusOf(m); this.save(null, ep); break;
       case 'msg': {
-        const from = { endpoint: ep.id, identity: ep.identity, module: m.module };
+        const from = { endpoint: ep.id, identity: ep.identity, module: m.module, ...(queuedAt ? { queuedAt } : {}) };
         if (!this.toBackbone({ t: 'msg', from, data: m.data })) {
           this.log('message', { ...from, data: m.data, detail: 'backbone not running', ...this.untrusted });
         }

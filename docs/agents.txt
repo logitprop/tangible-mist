@@ -115,7 +115,9 @@ Endpoint ctx:
 
 Backbone ctx:
   wisp, dir (a directory for the wisp's own files), handoff, module,
-  onMessage(fn(data, from))  from = {endpoint, identity, module}
+  onMessage(fn(data, from))  from = {endpoint, identity, module, queuedAt?}; queuedAt (ms, like
+                             Date.now()) is there if an edge held the message while this host was
+                             away: show that time, not the time it arrived
   onJoin(fn(e)), onLeave(fn(e))   e = {id, identity, caps, modules, isNew}
   send(endpointId, data, toModule?), broadcast(data, toModule?)
   push(endpointId, name, code)    install code in a tab, without you

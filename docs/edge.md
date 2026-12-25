@@ -55,7 +55,8 @@ flowchart LR
    `away` message whose text the operator sets (an environment variable), and what the
    tab sends goes into a bounded queue on the edge's disk. When the link comes back, the
    edge replays it in order: each tab's `open`, its queued frames, and a `close` for tabs
-   that left meanwhile. A tab that loads while the core is away shows the away text and
+   that left meanwhile. A held message carries the time the edge took it in, which the
+   backbone gets as `from.queuedAt`. A tab that loads while the core is away shows the away text and
    stays empty until the core is back.
 
 The edge serves exactly the routes the public profile already has. Before the session

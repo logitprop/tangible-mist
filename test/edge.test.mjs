@@ -290,6 +290,7 @@ test('while the core is away: the operator\'s text, a queue on disk, and everyth
   await stop(coreProc);
   const away = await t1.next('away');
   assert.equal(away.text, AWAY);
+  const sentFrom = Date.now();
   for (const n of [1, 2, 3]) t1.send({ t: 'msg', module: 'chat', data: { n } });
   t1.send({ t: 'hb' });
   // A tab that opens, speaks and leaves while the core is away still gets delivered.
@@ -299,6 +300,8 @@ test('while the core is away: the operator\'s text, a queue on disk, and everyth
   await until('the queue on disk', () => existsSync(join(edge.dir, 'queue.jsonl')) && readFileSync(join(edge.dir, 'queue.jsonl'), 'utf8').includes('\\"n\\":4'));
   t2.ws.close();
   await t2.closed;
+  const sentBy = Date.now();
+  await new Promise((r) => setTimeout(r, 1200));
   const queued = readFileSync(join(edge.dir, 'queue.jsonl'), 'utf8');
   assert.ok(!queued.includes('\\"hb\\"'), 'heartbeats are not kept');
   const from = t1.got.length;
@@ -306,10 +309,14 @@ test('while the core is away: the operator\'s text, a queue on disk, and everyth
   const again = await t1.next('welcome', from);
   assert.equal(again.endpoint, welcome.endpoint, 'the tab is the same endpoint');
   const ns = await until('the held messages', async () => {
-    const got = (await events()).filter((e) => e.type === 'message' && e.identity?.name === 'Cy').map((e) => e.data.n);
+    const got = (await events()).filter((e) => e.type === 'message' && e.identity?.name === 'Cy');
     return got.length === 4 && got;
   });
-  assert.deepEqual(ns, [1, 2, 3, 4]);
+  assert.deepEqual(ns.map((e) => e.data.n), [1, 2, 3, 4]);
+  for (const e of ns) assert.ok(e.queuedAt >= sentFrom && e.queuedAt <= sentBy && Date.parse(e.ts) - e.queuedAt > 1000, 'each keeps the time it was sent');
+  t1.send({ t: 'msg', module: 'chat', data: { n: 5 } });
+  const now = await until('a message sent now', async () => (await events()).find((e) => e.type === 'message' && e.data?.n === 5));
+  assert.equal(now.queuedAt, undefined, 'one sent with the core there was not held');
   assert.equal(existsSync(join(edge.dir, 'queue.jsonl')), false, 'the queue is deleted once handed over');
   await until('t2 offline at the core', async () => (await overview()).endpoints.filter((e) => e.identity?.name === 'Cy' && e.connected).length === 1);
   t1.ws.close();

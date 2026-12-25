@@ -198,7 +198,7 @@ export function startEdge() {
       if (m.t === 'visibility') tab.hello.hidden = Boolean(m.hidden);
       const out = m.t === 'error' ? JSON.stringify({ ...capError(m), source: 'endpoint', t: 'error' }) : String(raw);
       if (link && tab.opened) link.send(JSON.stringify({ t: 'frame', tab: tab.id, raw: out }));
-      else if (!link && tab.queued && QUEUED.has(m.t)) store.enqueue({ t: 'frame', tab: tab.id, raw: out });
+      else if (!link && tab.queued && QUEUED.has(m.t)) store.enqueue({ t: 'frame', tab: tab.id, raw: out, at: Date.now() });
     });
     ws.on('pong', () => {
       if (!tab.pingPending) return;
