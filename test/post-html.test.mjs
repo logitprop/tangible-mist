@@ -43,6 +43,8 @@ before(async () => {
     globalThis.alert = () => { globalThis.fired++; };
     globalThis.safe = postHtml(Marked);
     globalThis.listed = listedHtml;
+    globalThis.withApp = postHtml(Marked, { appLink: (href) => /^someapp:\\/\\/note\\/[\\w:-]{1,64}$/.test(href) });
+    globalThis.careless = postHtml(Marked, { appLink: () => true });
     const plain = new Marked({ breaks: true });
     globalThis.unsafe = (text) => { try { return plain.parse(text); } catch { return ''; } };
     const ELEMENTS = new Set('a img code ol th td input p br hr em strong del pre blockquote ul li h1 h2 h3 h4 h5 h6 table thead tbody tr'.split(' '));
@@ -96,6 +98,22 @@ test('the last step holds alone: should HTML ever get past the rest, only what i
   assert.deepEqual(await page.evaluate((list) => list.map((t) => [t, forbidden(listed(t))]).filter(([, bad]) => bad), raw), []);
   assert.equal(await page.evaluate((list) => live(list.map(listed)), raw), 0);
   assert.equal(await page.evaluate(() => listed('<p id=x>a <u>b</u> <a href="https://e.test/" rel=x>c</a></p>')), '<p>a b <a href="https://e.test/">c</a></p>');
+});
+
+test('a board may let exactly its app\'s links through; without that they are words', async () => {
+  const hrefs = (fn, list) => page.evaluate(([fn, list]) => list.map((t) => { const d = document.createElement('div'); d.innerHTML = globalThis[fn](t); return d.querySelector('a')?.getAttribute('href') ?? null; }), [fn, list]);
+  const good = ['[n](someapp://note/user:a-1)', '<someapp://note/x>', '[n][r]\n\n[r]: someapp://note/x'];
+  assert.deepEqual(await hrefs('withApp', good), ['someapp://note/user:a-1', 'someapp://note/x', 'someapp://note/x']);
+  assert.deepEqual(await hrefs('safe', good), [null, null, null]);
+  assert.deepEqual(await hrefs('withApp', ['[n](someapp://delete/x)', '[n](someapp://note/x?run=1)', '[n](someapp://note/x/../../delete)', '[n](otherapp://note/x)', '[n](xsomeapp://note/x)', '![n](someapp://note/x)', '[w](https://e.test/)']),
+    [null, null, null, null, null, null, 'https://e.test/']);
+});
+
+test('however careless a board is, nothing it lets through runs in the page', async () => {
+  const run = [...attacks, '[x](javascript://%0aalert(1))', '[x](JaVaScRiPt://x%0aalert(1))', '<javascript://%0aalert(1)>', '[x](java&Tab;script:alert(1))', '[x](&#1;javascript:alert(1))'];
+  const schemes = await page.evaluate((list) => list.flatMap((t) => { const d = new DOMParser().parseFromString(careless(t), 'text/html').body; return [...d.querySelectorAll('a')].map((a) => a.protocol); }), run);
+  assert.deepEqual([...new Set(schemes)].filter((s) => /^(javascript|vbscript|data|blob|file|about):$/.test(s)), []);
+  assert.equal(await page.evaluate((list) => live(list.map(careless)), run), 0);
 });
 
 test('20,000 random texts get nothing through', async () => {

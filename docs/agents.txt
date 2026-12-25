@@ -142,7 +142,8 @@ Constraints of the browser:
     const { postHtml } = await import(lib + '/post-html@1/post-html.js');
     const md = postHtml(Marked);  element.innerHTML = md(text);
   It shows quoted HTML as text, keeps links to http(s) and mailto, and makes a picture from
-  another site a link (drawing it would tell that site the post was read).
+  another site a link (drawing it would tell that site the post was read). Links into an app:
+  postHtml(Marked, { appLink: (href) => true for exactly the links that app is safe with }).
   Anything else can come from a public server (import * as d3 from 'https://esm.sh/d3'),
   but then that server's answer runs with the page's full rights, unchecked, every time
   the page loads: it can read the wisp and speak as the person in it. Name an exact
