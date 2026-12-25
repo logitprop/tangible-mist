@@ -3,7 +3,14 @@ updates:
   - package-ecosystem: npm
     directory: /
     schedule:
-      interval: weekly
+      interval: daily
+    ignore:
+      # Modules import these by release line (/_/lib/marked@15/, /_/lib/katex@0.19/): a new
+      # line is a path of its own, added by hand beside the old (src/shared/libs.mjs).
+      - dependency-name: marked
+        update-types: ["version-update:semver-major"]
+      - dependency-name: katex
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
   - package-ecosystem: docker
     directory: /
     schedule:
