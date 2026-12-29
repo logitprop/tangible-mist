@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import net from 'node:net';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, writeSync, appendFileSync, existsSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, writeSync, appendFileSync, existsSync, renameSync, rmSync, statSync } from 'node:fs';
 import { generateKeyPairSync } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -477,6 +477,51 @@ test('a file that is not there, or holds half a line, takes nothing else with it
   assert.equal(c.add('frame', { raw: '5' }, { tab: 't' }), false);
   assert.equal(readFileSync(file, 'utf8'), before, 'nothing half-written stays');
   rmSync(dir, { recursive: true });
+});
+
+test('a full disk at the core: nothing is confirmed that could not be noted or kept', async () => {
+  let full = true;
+  const trouble = [];
+  const o = inboxFor(pair(), { trouble: (err) => trouble.push(err.code), undelivered: () => !full });
+  mkdirSync(join(o.dir, 'held.json.tmp'));
+  o.inbox.receive(msg(1));
+  o.inbox.took(o.given[0]);
+  assert.deepEqual([o.confirmed, trouble.length > 0], [[], true]);
+  rmSync(join(o.dir, 'held.json.tmp'), { recursive: true });
+  o.inbox.receive(msg(2));
+  o.inbox.took(o.given[1]);
+  assert.deepEqual(o.confirmed, [[Q, 1], [Q, 2]], 'as soon as there is room again');
+  // One the backbone never finishes with, and no room to put it aside: it stays on the edge.
+  o.inbox.receive(msg(3));
+  for (let i = 0; i < 3; i++) { o.inbox.backboneGone(); o.inbox.backboneUp(); }
+  assert.deepEqual([o.given.length, o.confirmed.at(-1), o.logs.at(-1)[0]], [5, [Q, 2], 'queue.waiting']);
+  // The same for one that no handler took and that could not be kept.
+  const p = inboxFor(pair());
+  p.inbox.receive(msg(1));
+  p.inbox.notKept(p.given[0].ack);
+  p.inbox.took(p.given[0]);
+  assert.deepEqual(p.confirmed, []);
+  full = false;
+  o.inbox.backboneGone();
+  o.inbox.backboneUp();
+  assert.deepEqual(o.confirmed.at(-1), [Q, 3]);
+  for (const d of [o.dir, p.dir]) rmSync(d, { recursive: true });
+});
+
+test('an event log that cannot be written does not take the host down', async () => {
+  const log = join(core.dir, 'wisps', 'fam', 'events.jsonl');
+  renameSync(log, `${log}.aside`);
+  mkdirSync(log);
+  const t = await tab();
+  const cids = names(3);
+  for (const c of cids) t.say(c);
+  await arrived(cids);
+  await wait(400);
+  assert.equal(coreProc.exitCode, null);
+  assert.ok(logs.join('').includes('could not write to the disk: EISDIR'));
+  rmSync(log, { recursive: true });
+  renameSync(`${log}.aside`, log);
+  t.ws.close();
 });
 
 test('the edge\'s queue is bounded, and says what did not fit', () => {

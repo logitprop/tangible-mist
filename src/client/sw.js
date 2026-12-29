@@ -8,7 +8,9 @@ self.addEventListener('push', (event) => {
   try { data = event.data?.json() ?? {}; } catch { data = { body: event.data?.text() ?? '' }; }
   event.waitUntil(self.registration.showNotification(data.title || 'New message', {
     body: data.body ?? '',
-    tag: data.tag,
+    // One with the tag of an earlier one takes its place, and says so with a sound again:
+    // without renotify Android replaces it in silence.
+    ...(data.tag ? { tag: data.tag, renotify: data.renotify !== false } : {}),
     data: { url: data.url || self.registration.scope },
   }));
 });

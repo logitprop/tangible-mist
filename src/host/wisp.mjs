@@ -18,6 +18,7 @@ import { EdgeLink, checkEdgeConfig } from './edge-link.mjs';
 const BACKBONE_SILENT_MS = Number(process.env.MIST_QUIET_BACKBONE_MS ?? 5000);
 const BACKBONE_STUCK_MS = Number(process.env.MIST_STUCK_BACKBONE_MS ?? 60000);
 const CHECK_MS = 1000;
+const DISK_RETRY_MS = 10000;
 // How long a tab may be quiet before it is pinged: visible, and hidden (browsers slow the
 // timers of hidden tabs). Settable for tests.
 const ENDPOINT_SILENT_MS = Number(process.env.MIST_QUIET_VISIBLE_MS ?? 8000);
@@ -84,10 +85,18 @@ export class Wisp {
     if (this.saveTimers.has(key)) return;
     this.saveTimers.set(key, setTimeout(() => {
       this.saveTimers.delete(key);
-      if (ep) return writeJson(join(this.dir, 'endpoints', `${ep.id}.json`), persistable(ep));
-      writeJson(join(this.dir, `${what}.json`), this.saveable(what));
+      try {
+        if (ep) writeJson(join(this.dir, 'endpoints', `${ep.id}.json`), persistable(ep));
+        else writeJson(join(this.dir, `${what}.json`), this.saveable(what));
+      } catch (err) {
+        this.trouble(err);
+        setTimeout(() => this.save(what, ep), DISK_RETRY_MS);
+      }
     }, 200));
   }
+
+  // A full disk must not take the host down, with every wisp on it.
+  trouble(err) { console.error(`[${this.id}] could not write to the disk: ${err.code ?? err.name}`); }
 
   saveable(what) {
     return { wisp: this.meta, invites: this.invites, sessions: this.sessions, backbone: this.backbone, push: this.subscriptions }[what];
@@ -114,7 +123,7 @@ export class Wisp {
     const ev = { ...own, ...data, ...own };
     delete ev.t;
     ev.group = groupKey(ev);
-    appendFileSync(this.eventsFile, JSON.stringify(ev) + '\n');
+    try { appendFileSync(this.eventsFile, JSON.stringify(ev) + '\n'); } catch (err) { this.trouble(err); }
     this.events.push(ev);
     if (this.events.length > MAX_EVENTS_IN_MEMORY) this.events.splice(0, this.events.length - MAX_EVENTS_IN_MEMORY);
     for (const w of [...this.waiters]) w();
@@ -234,7 +243,9 @@ export class Wisp {
         if (m.ok) this.link?.inbox.backboneUp();
         break;
       case 'took': this.link?.inbox.took(m); break;
-      case 'forward': this.undelivered(m.from, m.data, 'the backbone has no handler for messages', { asEvent: true }); break;
+      case 'forward':
+        if (!this.undelivered(m.from, m.data, 'the backbone has no handler for messages', { asEvent: true })) this.link?.inbox.notKept(m.from.id);
+        break;
       case 'forward-join': this.log('endpoint.new', { endpoint: m.endpoint.id, identity: m.endpoint.identity, caps: m.endpoint.caps }); break;
       case 'notify': this.log('notify', { title: m.title, data: m.data, module: m.module }); break;
       case 'send': {
@@ -284,7 +295,7 @@ export class Wisp {
     const subs = this.subscriptions.filter((x) => target === '*' || x.endpointId === target || x.identity?.name === target);
     const result = { sent: 0, gone: 0, failed: [] };
     if (!this.webpush) return { ...result, failed: ['push is not set up on this host'] };
-    const payload = { title: String(message?.title ?? ''), body: String(message?.body ?? ''), url: message?.url, tag: message?.tag };
+    const payload = { title: String(message?.title ?? ''), body: String(message?.body ?? ''), url: message?.url, tag: message?.tag, renotify: message?.renotify };
     await Promise.all(subs.map(async (sub) => {
       const outcome = await sendPush(sub, payload, this.webpush.vapid, this.webpush.subject);
       if (outcome === 'sent') result.sent++;
@@ -437,18 +448,25 @@ export class Wisp {
 
   // A message no backbone code took. On a private network it is an event, with its data. What
   // members of a public wisp say goes into no log and no wake, where it would reach whatever
-  // the wake opens: it is kept whole in a file, and the event only names that.
+  // the wake opens: it is kept whole in a file, and the event only names that. False if it
+  // could not be kept.
   undelivered(from, data, why, { asEvent = false } = {}) {
     if (!this.meta.edge && asEvent) {
       this.log('message', { ...from, data, ...(why === 'backbone not running' ? { detail: why } : {}) });
-      return;
+      return true;
     }
     const dir = join(this.dir, 'undelivered');
     const id = from.id ?? newId('m');
     const file = join(dir, `${id.replace(/[^\w-]/g, '_')}.json`);
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    writeFileSync(file, JSON.stringify({ why, at: new Date().toISOString(), from, data }, null, 2), { mode: 0o600 });
+    try {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      writeFileSync(file, JSON.stringify({ why, at: new Date().toISOString(), from, data }, null, 2), { mode: 0o600 });
+    } catch (err) {
+      this.trouble(err);
+      return false;
+    }
     this.log('message.undelivered', { endpoint: from.endpoint, identity: from.identity, file, detail: `message ${id} was not delivered (${why}), see ${file}`, ...this.untrusted });
+    return true;
   }
 
   heard(ep) {

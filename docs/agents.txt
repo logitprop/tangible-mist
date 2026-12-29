@@ -128,8 +128,10 @@ Backbone ctx:
   code(name, version)        an endpoint module's code, from disk
   endpoints()                every endpoint the wisp knows
   notify(title, data)        wake the agent
-  pushTo(who, {title, body, url, tag})   a push notification to a person (invite name),
-                             an endpoint id or '*'; resolves to {sent, gone, failed}
+  pushTo(who, {title, body, url, tag, renotify})   a push notification to a person (invite name),
+                             an endpoint id or '*'; resolves to {sent, gone, failed}. One with
+                             the tag of an earlier one replaces it, with a sound again
+                             (renotify: false: in silence)
   cleanup(fn)
   With no onMessage handler installed, endpoint messages reach you as `message` events
   (behind an edge as `message.undelivered`: the event names a file with the message, whose

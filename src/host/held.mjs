@@ -18,6 +18,7 @@ const QUEUES = 8;
 const MOST = { entries: 1000, bytes: 128 * 1024 * 1024 };
 // How often one entry is given to a backbone that never finishes with it.
 const TRIES = 3;
+const RETRY_MS = 5000;
 
 export class HeldInbox {
   constructor(wisp, { key, confirm }) {
@@ -33,6 +34,8 @@ export class HeldInbox {
     this.gap = null;
     this.deaf = false;
     this.tell = {};
+    this.lost = new Set(); // taken, but no one could keep them
+    this.unnoted = new Map();
   }
 
   last(q) { return this.state.queues.find((x) => x.q === q)?.last ?? 0; }
@@ -109,8 +112,8 @@ export class HeldInbox {
       // what stops it.
       const tries = this.state.head?.id === e.id ? this.state.head.tries + 1 : 1;
       if (tries > TRIES) {
-        this.wisp.undelivered({ endpoint: from.ep.id, identity: from.ep.identity, module: frame.module, id: e.id }, frame.data, `the backbone was given it ${TRIES} times and never finished with it`);
-        return 'taken';
+        const kept = this.wisp.undelivered({ endpoint: from.ep.id, identity: from.ep.identity, module: frame.module, id: e.id }, frame.data, `the backbone was given it ${TRIES} times and never finished with it`);
+        return kept ? 'taken' : this.wait('the disk takes nothing');
       }
       this.state.head = { id: e.id, tries };
       this.save();
@@ -129,9 +132,10 @@ export class HeldInbox {
   took({ ack, refused, slow }) {
     const e = this.entries.find((x) => x.id === ack && x.state === 'given');
     if (!e) return;
-    if (refused) {
+    const lost = this.lost.delete(ack);
+    if (refused || lost) {
       e.state = 'new';
-      this.wait();
+      this.wait(lost ? 'the disk takes nothing' : undefined);
       return;
     }
     if (slow) this.wisp.log('queue.slow', { detail: 'the backbone\'s handler for a message has not finished after a while; the message counts as taken' });
@@ -139,11 +143,13 @@ export class HeldInbox {
     this.settle();
   }
 
+  notKept(id) { if (id) this.lost.add(id); }
+
   // Entries stay on the edge until there is a backbone to take them.
-  wait() {
+  wait(reason) {
     if (!this.waiting) {
       this.waiting = true;
-      const why = this.wisp.worker ? 'a module of the backbone is not running (mist ls)' : 'the backbone is not running';
+      const why = reason ?? (this.wisp.worker ? 'a module of the backbone is not running (mist ls)' : 'the backbone is not running');
       this.wisp.log('queue.waiting', { detail: `messages from members wait on the edge: ${why}` });
     }
     return 'wait';
@@ -156,13 +162,30 @@ export class HeldInbox {
       this.bytes -= e.size;
       done.set(e.q, e.n);
     }
-    if (!done.size) return;
-    for (const [q, last] of done) this.state.queues = [...this.state.queues.filter((x) => x.q !== q), { q, last }].slice(-QUEUES);
-    this.save();
-    for (const [q, last] of done) this.confirm(q, last);
+    for (const [q, last] of done) {
+      this.state.queues = [...this.state.queues.filter((x) => x.q !== q), { q, last }].slice(-QUEUES);
+      this.unnoted.set(q, last);
+    }
+    if (!this.unnoted.size) return;
+    // Confirmed once it is noted; if the disk is full, the edge has to keep it a while longer.
+    if (!this.save()) {
+      clearTimeout(this.again);
+      this.again = setTimeout(() => this.settle(), RETRY_MS);
+      return;
+    }
+    for (const [q, last] of this.unnoted) this.confirm(q, last);
+    this.unnoted.clear();
   }
 
-  save() { writeJson(this.file, this.state); }
+  save() {
+    try {
+      writeJson(this.file, this.state);
+      return true;
+    } catch (err) {
+      this.wisp.trouble(err);
+      return false;
+    }
+  }
 
   backboneGone() {
     // Handlers run one after the other, so the first unfinished one may be what stopped it.
