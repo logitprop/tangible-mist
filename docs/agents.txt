@@ -221,6 +221,9 @@ examples/offline-chat/ a small chat to start from.
   push goes when your onJoin handlers are through. So await in the handler whatever comes
   before a push. isNew stays true, over reconnects, until that has happened once with all of
   the backbone's modules running (mist ls: "not set up by the backbone yet").
+- So a fault in the PAGE counts as repaired on a device once the backbone runs whole and the
+  device has been there again: until then it may show its old copy. mist ls has the version
+  each tab runs, and since when a device has been away.
 - The wrapper's corner says "copy, as of ..." while the backbone is away. Say it better on the
   board if you can, not instead.
 - What lies on a device is readable by whoever can unlock it, and goes when it is signed out,
