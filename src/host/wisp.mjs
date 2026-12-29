@@ -18,6 +18,7 @@ import { EdgeLink, checkEdgeConfig } from './edge-link.mjs';
 const BACKBONE_SILENT_MS = Number(process.env.MIST_QUIET_BACKBONE_MS ?? 5000);
 const BACKBONE_STUCK_MS = Number(process.env.MIST_STUCK_BACKBONE_MS ?? 60000);
 const CHECK_MS = 1000;
+const DISK_RETRY_MS = 10000;
 // How long a tab may be quiet before it is pinged: visible, and hidden (browsers slow the
 // timers of hidden tabs). Settable for tests.
 const ENDPOINT_SILENT_MS = Number(process.env.MIST_QUIET_VISIBLE_MS ?? 8000);
@@ -84,10 +85,18 @@ export class Wisp {
     if (this.saveTimers.has(key)) return;
     this.saveTimers.set(key, setTimeout(() => {
       this.saveTimers.delete(key);
-      if (ep) return writeJson(join(this.dir, 'endpoints', `${ep.id}.json`), persistable(ep));
-      writeJson(join(this.dir, `${what}.json`), this.saveable(what));
+      try {
+        if (ep) writeJson(join(this.dir, 'endpoints', `${ep.id}.json`), persistable(ep));
+        else writeJson(join(this.dir, `${what}.json`), this.saveable(what));
+      } catch (err) {
+        this.trouble(err);
+        setTimeout(() => this.save(what, ep), DISK_RETRY_MS);
+      }
     }, 200));
   }
+
+  // A full disk must not take the host down, with every wisp on it.
+  trouble(err) { console.error(`[${this.id}] could not write to the disk: ${err.code ?? err.name}`); }
 
   saveable(what) {
     return { wisp: this.meta, invites: this.invites, sessions: this.sessions, backbone: this.backbone, push: this.subscriptions }[what];
@@ -114,7 +123,7 @@ export class Wisp {
     const ev = { ...own, ...data, ...own };
     delete ev.t;
     ev.group = groupKey(ev);
-    appendFileSync(this.eventsFile, JSON.stringify(ev) + '\n');
+    try { appendFileSync(this.eventsFile, JSON.stringify(ev) + '\n'); } catch (err) { this.trouble(err); }
     this.events.push(ev);
     if (this.events.length > MAX_EVENTS_IN_MEMORY) this.events.splice(0, this.events.length - MAX_EVENTS_IN_MEMORY);
     for (const w of [...this.waiters]) w();
@@ -190,6 +199,7 @@ export class Wisp {
       },
     });
     this.worker = w;
+    this.link?.inbox.backboneUp();
     this.backboneQuiet = 0; // ms without a heartbeat while the host itself was running
     this.backboneSilent = false;
     this.backboneStuck = false;
@@ -198,6 +208,7 @@ export class Wisp {
     w.on('exit', (code) => {
       if (this.worker !== w) return;
       this.worker = null;
+      this.link?.inbox.backboneGone();
       this.log('backbone.exited', { detail: `exit code ${code}` });
     });
   }
@@ -205,6 +216,7 @@ export class Wisp {
   async restartBackbone() {
     const old = this.worker;
     this.worker = null;
+    this.link?.inbox.backboneGone();
     await old?.terminate();
     this.startBackbone();
     this.log('backbone.restarted', {}, { wake: false });
@@ -225,8 +237,15 @@ export class Wisp {
     switch (m.t) {
       case 'hb': break;
       case 'error': this.log('error', m); break;
-      case 'module.status': this.backbone.status[m.name] = statusOf(m); this.save('backbone'); break;
-      case 'forward': this.log('message', { endpoint: m.from.endpoint, identity: m.from.identity, module: m.from.module, data: m.data, ...(m.from.queuedAt ? { queuedAt: m.from.queuedAt } : {}), ...this.untrusted }); break;
+      case 'module.status':
+        this.backbone.status[m.name] = statusOf(m);
+        this.save('backbone');
+        if (m.ok) this.link?.inbox.backboneUp();
+        break;
+      case 'took': this.link?.inbox.took(m); break;
+      case 'forward':
+        if (!this.undelivered(m.from, m.data, 'the backbone has no handler for messages', { asEvent: true })) this.link?.inbox.notKept(m.from.id);
+        break;
       case 'forward-join': this.log('endpoint.new', { endpoint: m.endpoint.id, identity: m.endpoint.identity, caps: m.endpoint.caps }); break;
       case 'notify': this.log('notify', { title: m.title, data: m.data, module: m.module }); break;
       case 'send': {
@@ -276,7 +295,7 @@ export class Wisp {
     const subs = this.subscriptions.filter((x) => target === '*' || x.endpointId === target || x.identity?.name === target);
     const result = { sent: 0, gone: 0, failed: [] };
     if (!this.webpush) return { ...result, failed: ['push is not set up on this host'] };
-    const payload = { title: String(message?.title ?? ''), body: String(message?.body ?? ''), url: message?.url, tag: message?.tag };
+    const payload = { title: String(message?.title ?? ''), body: String(message?.body ?? ''), url: message?.url, tag: message?.tag, renotify: message?.renotify };
     await Promise.all(subs.map(async (sub) => {
       const outcome = await sendPush(sub, payload, this.webpush.vapid, this.webpush.subject);
       if (outcome === 'sent') result.sent++;
@@ -378,15 +397,7 @@ export class Wisp {
         ep = this.connectEndpoint(ws, session, m);
         return;
       }
-      ep.lastBeat = Date.now();
-      if (ep.silent) {
-        ep.silent = false;
-        this.log('endpoint.responsive', { endpoint: ep.id, identity: ep.identity }, { wake: false });
-      }
-      if (ep.asleep) {
-        ep.asleep = false;
-        this.log('endpoint.awake', { endpoint: ep.id, identity: ep.identity }, { wake: false });
-      }
+      this.heard(ep);
       this.fromEndpoint(ep, m, how?.queuedAt);
     });
     ws.on('close', () => {
@@ -435,6 +446,56 @@ export class Wisp {
     return ep;
   }
 
+  // A message no backbone code took. On a private network it is an event, with its data. What
+  // members of a public wisp say goes into no log and no wake, where it would reach whatever
+  // the wake opens: it is kept whole in a file, and the event only names that. False if it
+  // could not be kept.
+  undelivered(from, data, why, { asEvent = false } = {}) {
+    if (!this.meta.edge && asEvent) {
+      this.log('message', { ...from, data, ...(why === 'backbone not running' ? { detail: why } : {}) });
+      return true;
+    }
+    const dir = join(this.dir, 'undelivered');
+    const id = from.id ?? newId('m');
+    const file = join(dir, `${id.replace(/[^\w-]/g, '_')}.json`);
+    try {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      writeFileSync(file, JSON.stringify({ why, at: new Date().toISOString(), from, data }, null, 2), { mode: 0o600 });
+    } catch (err) {
+      this.trouble(err);
+      return false;
+    }
+    this.log('message.undelivered', { endpoint: from.endpoint, identity: from.identity, file, detail: `message ${id} was not delivered (${why}), see ${file}`, ...this.untrusted });
+    return true;
+  }
+
+  heard(ep) {
+    ep.lastBeat = Date.now();
+    if (ep.silent) {
+      ep.silent = false;
+      this.log('endpoint.responsive', { endpoint: ep.id, identity: ep.identity }, { wake: false });
+    }
+    if (ep.asleep) {
+      ep.asleep = false;
+      this.log('endpoint.awake', { endpoint: ep.id, identity: ep.identity }, { wake: false });
+    }
+  }
+
+  // Whom an entry of the edge's queue is from: the tab if it is open, else what the edge
+  // noted of it. Null for a device that has been signed out since.
+  heldFrom(tab, { session, endpoint } = {}) {
+    const sock = this.link?.tabs.get(tab);
+    const live = sock && [...this.endpoints.values()].find((ep) => ep.socket === sock);
+    if (live) {
+      this.heard(live);
+      return { ep: live };
+    }
+    const s = /^[0-9a-f]{64}$/.test(session ?? '') && Object.hasOwn(this.sessions, session) ? this.sessions[session] : null;
+    if (!s) return null;
+    const known = this.endpoints.get(endpoint);
+    return { ep: known?.session === session ? known : { id: `gone-${tab}`, identity: s.identity } };
+  }
+
   fromEndpoint(ep, m, queuedAt) {
     switch (m.t) {
       case 'hb': break;
@@ -448,7 +509,7 @@ export class Wisp {
       case 'msg': {
         const from = { endpoint: ep.id, identity: ep.identity, module: m.module, ...(queuedAt ? { queuedAt } : {}) };
         if (!this.toBackbone({ t: 'msg', from, data: m.data })) {
-          this.log('message', { ...from, data: m.data, detail: 'backbone not running', ...this.untrusted });
+          this.undelivered(from, m.data, 'backbone not running', { asEvent: true });
         }
         break;
       }
@@ -636,8 +697,15 @@ export class Wisp {
   sessionsFromEdge(list) {
     this.sessions = {};
     for (const [h, s] of Object.entries(list ?? {})) {
-      if (/^[0-9a-f]{64}$/.test(h)) this.sessions[h] = { identity: s?.identity ?? null, created: String(s?.created ?? '') };
+      if (/^[0-9a-f]{64}$/.test(h)) this.sessions[h] = { identity: s?.identity ?? null, created: String(s?.created ?? ''), ...(s?.used ? { used: String(s.used) } : {}) };
     }
+    this.save('sessions');
+  }
+
+  sessionUsed(m) {
+    const s = /^[0-9a-f]{64}$/.test(m.hash ?? '') && Object.hasOwn(this.sessions, m.hash) ? this.sessions[m.hash] : null;
+    if (!s || !Number.isFinite(Date.parse(m.used))) return;
+    s.used = new Date(m.used).toISOString();
     this.save('sessions');
   }
 
@@ -684,10 +752,16 @@ export class Wisp {
     const h = hash(secret ?? '');
     const s = this.sessions[h];
     if (!s) return null;
-    if (Date.now() - Date.parse(s.created) > config.sessionDays * 86400000) {
+    // It ends when it has been unused for so long, not so long after it was made. (Used is
+    // noted once a day.)
+    if (Date.now() - Date.parse(s.used ?? s.created) > config.sessionDays * 86400000) {
       delete this.sessions[h];
       this.save('sessions');
       return null;
+    }
+    if (!s.used || Date.now() - Date.parse(s.used) > 86400000) {
+      s.used = new Date().toISOString();
+      this.save('sessions');
     }
     return { hash: h, identity: s.identity };
   }
@@ -697,6 +771,7 @@ export class Wisp {
       id: h.slice(0, 12),
       identity: s.identity,
       created: s.created,
+      used: s.used ?? null,
       endpoints: [...this.endpoints.values()].filter((e) => e.session === h).map((e) => ({ id: e.id, connected: Boolean(e.socket), lastSeen: e.lastSeen })),
     }));
   }
@@ -738,6 +813,7 @@ function groupKey(e) {
     case 'error': return `error|${e.source}|${e.module ?? ''}|${e.name}: ${e.message}`;
     case 'outside.code': return `outside.code|${e.module ?? ''}|${e.site}`;
     case 'message': return `message|${e.endpoint}|${e.module ?? ''}`;
+    case 'message.undelivered': return `${e.type}|${e.endpoint}`;
     case 'notify': return `notify|${e.module ?? ''}|${e.title}`;
     case 'code.pushed': return `code|${e.target}|${e.name}`;
     case 'code.removed': return `code|${e.target}|${e.module}`;

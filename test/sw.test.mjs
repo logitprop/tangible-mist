@@ -44,4 +44,13 @@ test('the service worker shows a pushed message', async () => {
   await page.waitForTimeout(800);
   const shown = await page.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications()).map((n) => [n.title, n.body, n.data?.url]));
   assert.deepEqual(shown, [['Mama', 'Hallo', '/w/fam/']]);
+  // A second one with the same tag takes the first one's place, but not in silence.
+  const tagged = async (more) => {
+    await cdp.send('ServiceWorker.deliverPushMessage', { origin, registrationId, data: JSON.stringify({ title: 'T', tag: 'one', ...more }) });
+    await page.waitForTimeout(500);
+    return page.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications()).filter((n) => n.tag === 'one').map((n) => [n.body, n.renotify]));
+  };
+  assert.deepEqual(await tagged({ body: 'first' }), [['first', true]]);
+  assert.deepEqual(await tagged({ body: 'second' }), [['second', true]]);
+  assert.deepEqual(await tagged({ body: 'quiet', renotify: false }), [['quiet', false]]);
 });

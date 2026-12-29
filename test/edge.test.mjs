@@ -57,6 +57,8 @@ const within = (promise, ms, what) => Promise.race([promise, new Promise((_, rej
 const overview = async (w = 'fam') => JSON.parse(await mist('wisps')).find((x) => x.id === w);
 const events = async (w = 'fam') => JSON.parse(await mist('events', w, '--since', '0', '--json'));
 const sha = (s) => createHash('sha256').update(s).digest('hex');
+// This wisp has no message handler, so what members say ends in files; the events name them.
+const said = async (w = 'fam') => (await events(w)).filter((e) => e.type === 'message.undelivered').map((e) => ({ ...e, ...JSON.parse(readFileSync(e.file, 'utf8')) }));
 
 let coreProc, edgeProc, coreKey, edgeKey, browser;
 const pushService = { server: null, received: [] };
@@ -223,7 +225,7 @@ test('in a real browser: code pushed at the core runs in a tab at the edge; what
   assert.equal(builtResult.audio, 'loaded', 'the blob: sound loaded');
   assert.deepEqual(builtResult.blocked, [], 'no stylesheet, font or sound the page built was blocked');
   await mist('rm', 'fam', ep.id, 'built');
-  const msg = await until('the message', async () => (await events()).find((e) => e.type === 'message' && e.data?.say === 'hi from Bo'));
+  const msg = await until('the message', async () => (await said()).find((e) => e.data?.say === 'hi from Bo'));
   assert.equal(msg.untrusted, true);
   const err = await until('the error', async () => (await events()).find((e) => e.type === 'error' && e.endpoint === ep.id));
   assert.equal(err.untrusted, true);
@@ -297,27 +299,26 @@ test('while the core is away: the operator\'s text, a queue on disk, and everyth
   const t2 = await tab(cookie);
   await t2.next('away');
   t2.send({ t: 'msg', module: 'chat', data: { n: 4 } });
-  await until('the queue on disk', () => existsSync(join(edge.dir, 'queue.jsonl')) && readFileSync(join(edge.dir, 'queue.jsonl'), 'utf8').includes('\\"n\\":4'));
+  const queue = () => readFileSync(join(edge.dir, 'queue.jsonl'), 'utf8');
+  await until('the queue on disk', () => queue().split('\n').filter(Boolean).length === 4);
   t2.ws.close();
   await t2.closed;
   const sentBy = Date.now();
-  await new Promise((r) => setTimeout(r, 1200));
-  const queued = readFileSync(join(edge.dir, 'queue.jsonl'), 'utf8');
-  assert.ok(!queued.includes('\\"hb\\"'), 'heartbeats are not kept');
+  await new Promise((r) => setTimeout(r, 2200));
   const from = t1.got.length;
   await startCore();
   const again = await t1.next('welcome', from);
   assert.equal(again.endpoint, welcome.endpoint, 'the tab is the same endpoint');
   const ns = await until('the held messages', async () => {
-    const got = (await events()).filter((e) => e.type === 'message' && e.identity?.name === 'Cy');
+    const got = (await said()).filter((e) => e.identity?.name === 'Cy');
     return got.length === 4 && got;
   });
   assert.deepEqual(ns.map((e) => e.data.n), [1, 2, 3, 4]);
-  for (const e of ns) assert.ok(e.queuedAt >= sentFrom && e.queuedAt <= sentBy && Date.parse(e.ts) - e.queuedAt > 1000, 'each keeps the time it was sent');
+  for (const e of ns) assert.ok(e.from.queuedAt >= sentFrom && e.from.queuedAt <= sentBy && Date.parse(e.ts) - e.from.queuedAt > 1000, 'each keeps the time it was sent');
   t1.send({ t: 'msg', module: 'chat', data: { n: 5 } });
-  const now = await until('a message sent now', async () => (await events()).find((e) => e.type === 'message' && e.data?.n === 5));
-  assert.equal(now.queuedAt, undefined, 'one sent with the core there was not held');
-  assert.equal(existsSync(join(edge.dir, 'queue.jsonl')), false, 'the queue is deleted once handed over');
+  const now = await until('a message sent now', async () => (await said()).find((e) => e.data?.n === 5));
+  assert.equal(now.from.queuedAt, undefined, 'one sent with the core there was not held');
+  await until('the queue to be empty once handed over', () => queue() === '');
   await until('t2 offline at the core', async () => (await overview()).endpoints.filter((e) => e.identity?.name === 'Cy' && e.connected).length === 1);
   t1.ws.close();
 });
@@ -331,6 +332,36 @@ test('a signed-in tab still needs the edge\'s exact origin', async () => {
   const ok = await tab(cookie);
   await ok.next('welcome');
   ok.ws.close();
+});
+
+test('a device in use stays signed in; one unused for 90 days is signed out', async () => {
+  const people = {};
+  for (const name of ['InUse', 'OldUsed', 'OldUnused', 'NeverUsed', 'OnlySocket']) people[name] = (await joinAs(name)).cookie;
+  const page = (cookie) => fetch(`${edgeUrl}/w/fam/`, { headers: { cookie } });
+  const first = await page(people.InUse);
+  const again = first.headers.get('set-cookie');
+  assert.ok(again.startsWith(`${people.InUse}; `), 'the same secret');
+  assert.match(again, /Path=\/w\/fam\/; HttpOnly; Max-Age=7776000; SameSite=Lax$/);
+  await stop(edgeProc);
+  const file = join(edge.dir, 'sessions.json');
+  const sessions = JSON.parse(readFileSync(file, 'utf8'));
+  const ago = (days) => new Date(Date.now() - days * 86400000).toISOString();
+  const of = (name) => sessions[sha(people[name].slice('mist='.length))];
+  assert.ok(Date.now() - Date.parse(of('InUse').used) < 60000);
+  Object.assign(of('OldUsed'), { created: ago(400), used: ago(89) });
+  Object.assign(of('OldUnused'), { created: ago(400), used: ago(91) });
+  Object.assign(of('NeverUsed'), { created: ago(91) });
+  Object.assign(of('OnlySocket'), { created: ago(80) });
+  writeFileSync(file, JSON.stringify(sessions));
+  await startEdge();
+  await until('the link', async () => (await overview()).edge?.connected);
+  assert.deepEqual(await Promise.all(['InUse', 'OldUsed', 'OldUnused', 'NeverUsed'].map(async (n) => (await page(people[n])).status)), [200, 200, 403, 403]);
+  assert.equal((await page(people.OldUnused)).headers.get('set-cookie'), null);
+  const t = await tab(people.OnlySocket);
+  await t.next('welcome');
+  t.ws.close();
+  const listed = await until('the core to know', async () => { const l = JSON.parse(await mist('sessions', 'fam')); return l.find((s) => s.identity.name === 'OnlySocket')?.used && l; });
+  for (const n of ['OldUsed', 'OnlySocket']) assert.ok(Date.now() - Date.parse(listed.find((s) => s.identity.name === n).used) < 60000, n);
 });
 
 test('revoking at the core signs the device out at the edge', async () => {
@@ -418,6 +449,8 @@ test('a --framed invite, and only that, makes a session a viewer may frame', asy
     const res = await fetch(url, { method: 'POST', redirect: 'manual', headers: { 'x-forwarded-for': `198.51.100.${nextIp++}` } });
     const set = res.headers.get('set-cookie');
     const shell = await fetch(`http://127.0.0.1:${framed.port}/w/pane/`, { headers: { cookie: /mist=([^;]+)/.exec(set)[0] } });
+    // The page renews the cookie with exactly the attributes it was first set with.
+    assert.equal(shell.headers.get('set-cookie'), set);
     return { join: ancestors(page), set, shell: ancestors(shell), shellStatus: shell.status };
   };
   const plain = await through(['--name', 'Kim']);

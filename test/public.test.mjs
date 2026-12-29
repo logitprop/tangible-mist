@@ -66,6 +66,7 @@ test('public profile', async (t) => {
     for (const d of ["default-src 'self'", "script-src 'self' blob: 'unsafe-eval'", "connect-src 'self'", "object-src 'none'", "worker-src 'self' blob:", "manifest-src 'self'", "frame-ancestors 'none'", "base-uri 'none'"]) assert.ok(csp.includes(d), d);
     assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
     assert.match(await res.text(), /crossorigin="use-credentials"/);
+    assert.equal(res.headers.get('set-cookie'), setCookie, 'a device in use stays signed in');
     assert.equal((await fetch(`${origin}/w/fam/manifest.webmanifest`, { headers: { cookie } })).status, 200);
   });
 
@@ -119,15 +120,17 @@ test('public profile', async (t) => {
     ws.close();
   });
 
-  await t.test('a session older than its lifetime no longer opens the wisp', async () => {
-    const { cookie: old } = await join_('Carol');
-    assert.equal((await fetch(`${origin}/w/fam/`, { headers: { cookie: old } })).status, 200);
+  await t.test('a session unused for its lifetime no longer opens the wisp; an old one in use does', async () => {
+    const [{ cookie: unused }, { cookie: inUse }] = [await join_('Carol'), await join_('Dora')];
+    for (const c of [unused, inUse]) assert.equal((await fetch(`${origin}/w/fam/`, { headers: { cookie: c } })).status, 200);
     await stop();
     const file = join(stateDir, 'wisps', 'fam', 'sessions.json');
     const sessions = JSON.parse(readFileSync(file, 'utf8'));
-    for (const s of Object.values(sessions)) s.created = new Date(Date.now() - 91 * 86400000).toISOString();
+    const ago = (days) => new Date(Date.now() - days * 86400000).toISOString();
+    for (const s of Object.values(sessions)) Object.assign(s, { created: ago(300), used: ago(s.identity.name === 'Carol' ? 91 : 89) });
     writeFileSync(file, JSON.stringify(sessions));
     await start();
-    assert.equal((await fetch(`${origin}/w/fam/`, { headers: { cookie: old } })).status, 403);
+    assert.equal((await fetch(`${origin}/w/fam/`, { headers: { cookie: unused } })).status, 403);
+    assert.equal((await fetch(`${origin}/w/fam/`, { headers: { cookie: inUse } })).status, 200);
   });
 });

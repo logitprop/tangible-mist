@@ -115,19 +115,27 @@ Endpoint ctx:
 
 Backbone ctx:
   wisp, dir (a directory for the wisp's own files), handoff, module,
-  onMessage(fn(data, from))  from = {endpoint, identity, module, queuedAt?}; queuedAt (ms, like
-                             Date.now()) is there if an edge held the message while this host was
-                             away: show that time, not the time it arrived
+  onMessage(fn(data, from))  from = {endpoint, identity, module, id?, queuedAt?}. Behind an edge
+                             a message has an id and is kept there until your handlers have run
+                             (an async one: until its promise settles, at most 20 s). After a
+                             crash it can come again with the same id: drop ids you have seen if
+                             acting twice would hurt. queuedAt (ms, like Date.now()) is there if
+                             it had to wait: show that time, not the time it arrived. Its tab may
+                             be gone by then (endpoint gone-...): reply to all, not to that one
   onJoin(fn(e)), onLeave(fn(e))   e = {id, identity, caps, modules, isNew}
   send(endpointId, data, toModule?), broadcast(data, toModule?)
   push(endpointId, name, code)    install code in a tab, without you
   code(name, version)        an endpoint module's code, from disk
   endpoints()                every endpoint the wisp knows
   notify(title, data)        wake the agent
-  pushTo(who, {title, body, url, tag})   a push notification to a person (invite name),
-                             an endpoint id or '*'; resolves to {sent, gone, failed}
+  pushTo(who, {title, body, url, tag, renotify})   a push notification to a person (invite name),
+                             an endpoint id or '*'; resolves to {sent, gone, failed}. One with
+                             the tag of an earlier one replaces it, with a sound again
+                             (renotify: false: in silence)
   cleanup(fn)
-  With no onMessage handler installed, endpoint messages reach you as `message` events;
+  With no onMessage handler installed, endpoint messages reach you as `message` events
+  (behind an edge as `message.undelivered`: the event names a file with the message, whose
+  text goes into no log);
   with no onJoin handler, new tabs reach you as `endpoint.new`.
 
 Constraints of the browser:
@@ -253,4 +261,10 @@ same commands, the same events. What does:
   (tabs sent more while the host was away than the edge could keep) wake you; session.new,
   invite.redeemed and invite.failed are logged.
 - While the host is away, tabs show the edge's away text and what they send waits on the
-  edge's disk; when the host is back it arrives in order, as if the tabs had just sent it.
+  edge's disk, sealed; when the host is back it arrives in order.
+- A message is deleted from the edge only when your backbone has taken it. queue.waiting
+  wakes you when the backbone is not running or one of its modules failed: members'
+  messages are safe on the edge and arrive once it is fixed (mist ls). queue.gap (some are
+  missing), queue.unreadable and queue.unsealed wake you too: tell whoever runs the edge.
+- A device stays signed in while it is used, and is signed out after 90 days without
+  (MIST_SESSION_DAYS). mist sessions shows when each was last used (to the day).

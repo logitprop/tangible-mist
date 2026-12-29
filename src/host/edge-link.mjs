@@ -7,6 +7,7 @@ import WebSocket from 'ws';
 import { config } from './config.mjs';
 import { loadOrCreateKey, publicKeyFrom, nonce, validNonce, signAs, verifyAs } from '../shared/link-auth.mjs';
 import { bucket } from '../shared/limits.mjs';
+import { HeldInbox } from './held.mjs';
 
 const AUTH_WAIT_MS = 10000;
 const PING_MS = 15000;
@@ -15,8 +16,8 @@ const UNREACHABLE_AFTER = 12;
 const GATE_KEYS_MS = 6 * 3600 * 1000;
 // What a captured edge can push at the core: frames and bytes per second, with bursts.
 const FRAMES = [500, 5000];
-const BYTES = [8 * 1024 * 1024, 64 * 1024 * 1024];
-const EDGE_LOGS = { 'invite.redeemed': false, 'invite.failed': false, 'invite.throttled': true, 'endpoint.throttled': true, 'queue.dropped': true };
+const BYTES = [16 * 1024 * 1024, 128 * 1024 * 1024];
+const EDGE_LOGS = { 'invite.redeemed': false, 'invite.failed': false, 'invite.throttled': true, 'endpoint.throttled': true, 'queue.dropped': true, 'queue.damaged': true, 'queue.gap': true };
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const HASH_RE = /^[0-9a-f]{64}$/;
 
@@ -25,6 +26,12 @@ export function coreKey() {
   key ??= loadOrCreateKey(join(config.stateDir, 'link-key.pem'));
   return key;
 }
+
+// What members say is sealed to this key while the edge holds it. It is the host's alone and
+// never handed to a backbone; a backbone's code runs as the same user, though, so nothing
+// stops it from reading the file.
+let sealing;
+const sealKey = () => (sealing ??= loadOrCreateKey(join(config.stateDir, 'seal-key.pem'), 'x25519'));
 
 export function checkEdgeConfig(edge) {
   if (edge === null) return null;
@@ -74,6 +81,7 @@ export class EdgeLink {
     this.up = false;
     this.retryMs = 1000;
     this.failures = 0;
+    this.inbox = new HeldInbox(wisp, { key: sealKey, confirm: (q, n) => this.send({ t: 'held.ok', q, n }) });
     this.connect();
   }
 
@@ -126,6 +134,7 @@ export class EdgeLink {
     this.wisp.sessionsFromEdge(ready.sessions);
     this.sendApp();
     this.sendGateKeys();
+    this.send({ t: 'held.ready', key: sealKey().publicKey });
     this.gateTimer = setInterval(() => this.sendGateKeys(), GATE_KEYS_MS);
     this.awaitingPong = false;
     this.pingTimer = setInterval(() => {
@@ -141,6 +150,7 @@ export class EdgeLink {
     clearInterval(this.pingTimer);
     clearInterval(this.gateTimer);
     for (const sock of [...this.tabs.values()]) sock.gone();
+    this.inbox.linkGone();
     this.wisp.log('edge.disconnected', { detail: this.edge.url }, { wake: false });
   }
 
@@ -189,6 +199,8 @@ export class EdgeLink {
         this.limits.reported = Date.now();
         this.wisp.log('edge.throttled', { detail: `the edge sent more than ${FRAMES[0]} frames or ${BYTES[0] >> 20} MB per second; ${this.limits.dropped} frames dropped so far` });
       }
+      // A held entry must not be dropped: connecting anew makes the edge send it again.
+      if (raw.subarray(0, 11).toString() === '{"t":"held"') this.ws?.terminate();
       return;
     }
     let m;
@@ -197,17 +209,21 @@ export class EdgeLink {
     const sock = typeof m.tab === 'string' ? this.tabs.get(m.tab) : null;
     switch (m.t) {
       case 'open': return this.open(m);
+      case 'held': if (!this.inbox.receive(m)) this.ws?.terminate(); return;
+      case 'session.used': return this.wisp.sessionUsed(m);
       // `at`: when the edge took this in, if it had to hold it while the core was away.
       // (Never later than now: this machine's clock may lag when it has just woken up.)
       case 'frame': if (typeof m.raw === 'string') sock?.emit('message', m.raw, { queuedAt: Number.isInteger(m.at) && m.at > 0 ? Math.min(m.at, Date.now()) : undefined }); return;
       case 'close': sock?.gone(); return;
       case 'pong': sock?.emit('pong'); return;
       case 'session.new': return this.wisp.sessionFromEdge(m);
-      case 'log':
-        if (Object.hasOwn(EDGE_LOGS, m.type)) {
-          this.wisp.log(m.type, { detail: String(m.detail ?? '').slice(0, 300), ...(m.identity ? { identity: m.identity } : {}), untrusted: true }, { wake: EDGE_LOGS[m.type] });
-        }
+      case 'log': return this.edgeLog(m);
     }
+  }
+
+  edgeLog(m) {
+    if (!Object.hasOwn(EDGE_LOGS, m?.type ?? '')) return;
+    this.wisp.log(m.type, { detail: String(m.detail ?? '').slice(0, 300), ...(m.identity ? { identity: m.identity } : {}), untrusted: true }, { wake: EDGE_LOGS[m.type] });
   }
 
   open(m) {

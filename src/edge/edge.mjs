@@ -9,6 +9,7 @@ import { randomBytes, createHash } from 'node:crypto';
 import { WebSocketServer } from 'ws';
 import { edgeConfig as cfg } from './config.mjs';
 import { EdgeStore } from './store.mjs';
+import { HeldQueue } from './held.mjs';
 import { createGate } from './gate.mjs';
 import { loadOrCreateKey, publicKeyFrom, nonce, validNonce, signAs, verifyAs } from '../shared/link-auth.mjs';
 import { capError, bucket } from '../shared/limits.mjs';
@@ -23,8 +24,9 @@ const HELLO_WAIT_MS = 10000;
 const LINK_SILENT_MS = 45000;
 const PRE_AUTH_MAX = 2048;
 const FROM_TABS = new Set(['hb', 'visibility', 'frozen', 'push.subscribe', 'push.unsubscribe', 'error', 'module.status', 'msg', 'eval.result']);
-// What is worth keeping while the core is away; heartbeats and eval answers are not.
-const QUEUED = new Set(['msg', 'error', 'push.subscribe', 'push.unsubscribe', 'module.status']);
+// Worth keeping while the core is away; heartbeats and eval answers are not. A message (msg)
+// goes through the queue always, so that it is confirmed before it is forgotten.
+const KEPT = new Set(['msg', 'error', 'push.subscribe', 'push.unsubscribe']);
 
 export function edgeKey({ create = true } = {}) {
   const file = join(cfg.stateDir, 'edge-key.pem');
@@ -39,6 +41,7 @@ export function startEdge() {
   const key = edgeKey();
   const coreKey = cfg.coreKey ? publicKeyFrom(cfg.coreKey) : null;
   const store = new EdgeStore(cfg.stateDir, cfg);
+  const held = new HeldQueue(cfg.stateDir, cfg);
   const gate = cfg.gate ? createGate(cfg.gate) : null;
   if (gate && store.gateKeys) gate.setKeys(store.gateKeys);
   const secure = cfg.publicUrl.startsWith('https:');
@@ -58,7 +61,12 @@ export function startEdge() {
 
   const toCore = (msg) => {
     if (link) link.send(JSON.stringify(msg));
-    else store.enqueue(msg);
+    else held.add(msg.t, msg);
+  };
+  // A device in use stays signed in: the edge notes it, and the core hears of it.
+  const used = (session) => {
+    const at = store.touch(session.hash);
+    if (at && link) link.send(JSON.stringify({ t: 'session.used', hash: session.hash, used: at }));
   };
   const report = (type, detail, identity) => toCore({ t: 'log', type, detail, ...(identity ? { identity } : {}) });
 
@@ -99,14 +107,24 @@ export function startEdge() {
     if (parts.length === 2) {
       if (!new URL(req.url, 'http://x').pathname.endsWith('/')) return notFound(res);
       if (!session) return page(res, 403, 'Not invited', '<p>Open the invite link you were given to join.</p>');
+      used(session);
       return page(res, 200, appOf(cfg.wisp, store.app).name, shellBody(), {
         bare: true, shell: true, head: shellHead(cfg.wisp, store.app, { credentials: true }), framed: session.framed,
+        headers: { 'set-cookie': signedIn(cookie(req), session.framed) },
       });
     }
     if (!session || parts.length !== 3) return notFound(res);
     if (parts[2] === 'manifest.webmanifest') return sendManifest(res, cfg.wisp, store.app);
     if (parts[2] === 'icon.svg') return sendIcon(res, cfg.wisp, store.app);
     return notFound(res);
+  }
+
+  // The session's cookie, with its full time ahead of it. Inside a frame of another site only
+  // a SameSite=None cookie arrives; Partitioned ties it to that frame's top-level site, so it
+  // works nowhere else.
+  function signedIn(secret, framed) {
+    const sameSite = framed && cfg.frameAncestors && secure ? 'SameSite=None; Secure; Partitioned' : `SameSite=Lax${secure ? '; Secure' : ''}`;
+    return sessionCookie(secret, base, Math.round(cfg.sessionDays * 86400), sameSite);
   }
 
   // undefined: no gate; false: the gate's token is missing or wrong; else its claims.
@@ -137,10 +155,7 @@ export function startEdge() {
     }
     toCore({ t: 'session.new', hash: s.hash, identity: s.identity, created: s.created, device: deviceOf(req.headers['user-agent']), ...(s.framed ? { framed: true } : {}) });
     report('invite.redeemed', '', s.identity);
-    // Inside a frame of another site only a SameSite=None cookie arrives; Partitioned ties it
-    // to that frame's top-level site, so it works nowhere else.
-    const sameSite = s.framed && cfg.frameAncestors && secure ? 'SameSite=None; Secure; Partitioned' : `SameSite=Lax${secure ? '; Secure' : ''}`;
-    res.writeHead(303, { location: base, 'set-cookie': sessionCookie(s.secret, base, Math.round(cfg.sessionDays * 86400), sameSite) });
+    res.writeHead(303, { location: base, 'set-cookie': signedIn(s.secret, s.framed) });
     res.end();
   }
 
@@ -171,7 +186,7 @@ export function startEdge() {
   });
 
   function tabConnected(ws, session) {
-    const tab = { id: randomBytes(9).toString('base64url'), ws, session, hello: null, opened: false, queued: false, pingPending: false };
+    const tab = { id: randomBytes(9).toString('base64url'), ws, session, hello: null, opened: false, pingPending: false };
     const rate = cfg.rate ? bucket(cfg.rate.perSecond, cfg.rate.burst) : null;
     const helloTimer = setTimeout(() => ws.close(4400, 'no hello'), HELLO_WAIT_MS);
     ws.on('error', () => {});
@@ -190,6 +205,7 @@ export function startEdge() {
         clearTimeout(helloTimer);
         tab.hello = { t: 'hello', endpoint: typeof m.endpoint === 'string' ? m.endpoint.slice(0, 64) : null, caps: m.caps ?? {}, hidden: Boolean(m.hidden) };
         tabs.set(tab.id, tab);
+        used(session);
         if (link) open(tab);
         else away(tab);
         return;
@@ -197,8 +213,8 @@ export function startEdge() {
       if (!FROM_TABS.has(m.t)) return;
       if (m.t === 'visibility') tab.hello.hidden = Boolean(m.hidden);
       const out = m.t === 'error' ? JSON.stringify({ ...capError(m), source: 'endpoint', t: 'error' }) : String(raw);
-      if (link && tab.opened) link.send(JSON.stringify({ t: 'frame', tab: tab.id, raw: out }));
-      else if (!link && tab.queued && QUEUED.has(m.t)) store.enqueue({ t: 'frame', tab: tab.id, raw: out, at: Date.now() });
+      if (m.t === 'msg' || (!link && KEPT.has(m.t))) held.add('frame', { session: session.hash, endpoint: tab.hello.endpoint, raw: out }, { tab: tab.id });
+      else if (link && tab.opened) link.send(JSON.stringify({ t: 'frame', tab: tab.id, raw: out }));
     });
     ws.on('pong', () => {
       if (!tab.pingPending) return;
@@ -209,7 +225,6 @@ export function startEdge() {
       clearTimeout(helloTimer);
       if (!tabs.delete(tab.id)) return;
       if (link && tab.opened) link.send(JSON.stringify({ t: 'close', tab: tab.id }));
-      else if (!link && tab.queued) store.enqueue({ t: 'close', tab: tab.id });
     });
   }
 
@@ -221,8 +236,6 @@ export function startEdge() {
   // The core is away: the tab hears the operator's text, and what it sends waits on disk.
   function away(tab) {
     tab.opened = false;
-    tab.queued = store.enqueue({ t: 'open', tab: tab.id, session: tab.session.hash, identity: tab.session.identity, hello: tab.hello });
-    if (!tab.queued) return tab.ws.close(1013, 'try again later');
     tab.ws.send(JSON.stringify({ t: 'away', text: cfg.away }));
   }
 
@@ -285,25 +298,13 @@ export function startEdge() {
     link = ws;
     console.log('link up');
     ws.send(JSON.stringify({ t: 'ready', sessions: store.sessionList() }));
-    // Everything held while the core was away, in order; then tabs that left meanwhile.
-    const { entries, dropped } = store.drain();
-    const opened = new Set();
-    for (const e of entries) {
-      if (e.t === 'open') opened.add(e.tab);
-      if (e.t === 'close') opened.delete(e.tab);
-      ws.send(JSON.stringify(e));
-    }
-    for (const id of opened) if (!tabs.has(id)) ws.send(JSON.stringify({ t: 'close', tab: id }));
-    if (dropped) ws.send(JSON.stringify({ t: 'log', type: 'queue.dropped', detail: `${dropped} frames sent while the core was away did not fit the queue and were dropped` }));
-    for (const tab of tabs.values()) {
-      tab.queued = false;
-      if (opened.has(tab.id)) tab.opened = true;
-      else open(tab);
-    }
+    for (const tab of tabs.values()) open(tab);
+    // What is held goes once the core has said it can confirm it (held.ready).
   }
 
   function linkDown() {
     link = null;
+    held.linkGone();
     console.log('link down');
     for (const tab of tabs.values()) away(tab);
   }
@@ -331,6 +332,8 @@ export function startEdge() {
       case 'ping':
         if (tab) { tab.pingPending = true; tab.ws.ping(); }
         return;
+      case 'held.ready': { const to = link; held.linkReady((line) => to.send(line), m.key); return; }
+      case 'held.ok': if (typeof m.q === 'string' && Number.isSafeInteger(m.n)) held.confirm(m.q, m.n); return;
       case 'invite.add': store.addInvite(m.hash, m.identity, m.expires, m.framed); return;
       case 'session.revoke':
         store.revoke(m.hash);

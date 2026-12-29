@@ -11,14 +11,14 @@ import { dirname } from 'node:path';
 
 export const NONCE_BYTES = 32;
 
-export function loadOrCreateKey(file) {
+export function loadOrCreateKey(file, type = 'ed25519') {
   let privateKey;
   try {
     privateKey = createPrivateKey(readFileSync(file, 'utf8'));
   } catch (err) {
     if (err.code !== 'ENOENT') throw err;
     mkdirSync(dirname(file), { recursive: true });
-    ({ privateKey } = generateKeyPairSync('ed25519'));
+    ({ privateKey } = generateKeyPairSync(type));
     writeFileSync(file, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
     chmodSync(file, 0o600);
   }

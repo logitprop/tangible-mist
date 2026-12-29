@@ -13,6 +13,8 @@ const post = (m) => parentPort.postMessage(m);
 const modules = new Map();
 const handlers = { message: new Set(), join: new Set(), leave: new Set() };
 let endpoints = workerData.endpoints;
+const failed = new Set(); // modules whose latest version did not load or mount
+let early = []; // what arrives before the modules are up
 let loadQueue = Promise.resolve();
 const pushWaits = new Map();
 let pushSeq = 0;
@@ -40,25 +42,55 @@ process.on('unhandledRejection', (err) => reportError(err, { phase: 'unhandledre
 
 setInterval(() => post({ t: 'hb' }), 1000);
 
+// How long a handler may take before a message counts as taken all the same. Settable for tests.
+const HANDLER_MS = Number(process.env.MIST_HANDLER_MS ?? 20000);
+
 function call(kind, ...args) {
+  const running = [];
   for (const h of [...handlers[kind]]) {
     try {
       const r = h.fn(...args);
       if (r && typeof r.then === 'function') {
-        r.catch((err) => reportError(err, { module: h.inst.name, version: h.inst.version, phase: kind }));
+        running.push(r.then(() => {}, (err) => reportError(err, { module: h.inst.name, version: h.inst.version, phase: kind })));
       }
     } catch (err) {
       reportError(err, { module: h.inst.name, version: h.inst.version, phase: kind });
     }
   }
+  return running;
 }
 
+// A message the edge still holds is deleted there once this says it was taken: after the
+// handlers have run, also what they await. One that throws has taken it too (the error wakes
+// the agent), or a single bad message would stop all others. A backbone with a module that
+// failed takes nothing: the message might have been meant for just that one.
+async function takeHeld(msg) {
+  if (failed.size) return post({ t: 'took', ack: msg.ack, refused: true });
+  if (handlers.message.size === 0) post({ t: 'forward', from: msg.from, data: msg.data });
+  const running = call('message', msg.data, msg.from);
+  let slow = false;
+  if (running.length) {
+    let timer;
+    const limit = new Promise((r) => { timer = setTimeout(() => { slow = true; r(); }, HANDLER_MS); });
+    await Promise.race([Promise.all(running), limit]);
+    clearTimeout(timer);
+  }
+  post({ t: 'took', ack: msg.ack, ...(slow ? { slow: true } : {}) });
+}
+
+const WAITS = new Set(['msg', 'join', 'leave']);
 parentPort.on('message', (msg) => {
+  if (early && WAITS.has(msg.t)) early.push(msg);
+  else handle(msg);
+});
+
+function handle(msg) {
   switch (msg.t) {
     case 'load': enqueue(() => install(msg.name, msg.version)); break;
     case 'remove': enqueue(() => remove(msg.name)); break;
     case 'endpoints': endpoints = msg.endpoints; break;
     case 'msg':
+      if (msg.ack) { takeHeld(msg); break; }
       if (handlers.message.size === 0) post({ t: 'forward', from: msg.from, data: msg.data });
       else call('message', msg.data, msg.from);
       break;
@@ -70,7 +102,7 @@ parentPort.on('message', (msg) => {
     case 'eval': runEval(msg); break;
     case 'pushTo.result': pushWaits.get(msg.id)?.(msg.result); pushWaits.delete(msg.id); break;
   }
-});
+}
 
 function enqueue(fn) {
   loadQueue = loadQueue.then(fn).catch((err) => reportError(err, { phase: 'framework' }));
@@ -82,6 +114,7 @@ async function install(name, version) {
   try {
     mod = await import(pathToFileURL(join(codeDir, name, `${version}.mjs`)).href);
   } catch (err) {
+    if (!modules.has(name)) failed.add(name); // else the version before runs on
     reportError(err, { module: name, version, phase: 'import' });
     post({ t: 'module.status', name, version, ok: false, phase: 'import', running: modules.get(name)?.version ?? null });
     return;
@@ -94,8 +127,10 @@ async function install(name, version) {
   try {
     const cleanup = await mount?.(makeCtx(inst, handoff, prev?.version ?? null));
     if (typeof cleanup === 'function') inst.main = cleanup;
+    failed.delete(name);
     post({ t: 'module.status', name, version, ok: true });
   } catch (err) {
+    failed.add(name);
     reportError(err, { module: name, version, phase: 'mount' });
     post({ t: 'module.status', name, version, ok: false, phase: 'mount', running: null });
   }
@@ -106,6 +141,7 @@ function remove(name) {
   if (!inst) return;
   teardown(inst, 'remove');
   modules.delete(name);
+  failed.delete(name);
 }
 
 // why is 'swap' or 'remove'. Returns what the module's own cleanup returned: on a swap,
@@ -168,3 +204,8 @@ function defined(o) {
 }
 
 for (const m of workerData.modules) enqueue(() => install(m.name, m.version));
+enqueue(() => {
+  const waiting = early;
+  early = null;
+  for (const msg of waiting) handle(msg);
+});
