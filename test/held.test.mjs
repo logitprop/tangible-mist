@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import net from 'node:net';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, appendFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, writeSync, appendFileSync, existsSync, rmSync, statSync } from 'node:fs';
 import { generateKeyPairSync } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -262,6 +262,17 @@ test('what arrives while the backbone\'s modules are still loading waits for the
   t.ws.close();
 });
 
+test('a new version that does not even load leaves the old one running, and messages go on', async () => {
+  await pushChat('this is not a module', 'chat');
+  await until('the error', async () => (await events()).some((e) => e.type === 'error' && e.phase === 'import'));
+  const t = await tab();
+  const cids = names(2);
+  for (const c of cids) t.say(c);
+  await arrived(cids);
+  await pushChat();
+  t.ws.close();
+});
+
 test('a handler that never ends its promise, or throws, does not hold up the others', async () => {
   const cids = names(4);
   const t = await tab();
@@ -276,7 +287,7 @@ test('a handler that never ends its promise, or throws, does not hold up the oth
   t.ws.close();
 });
 
-test('a message that hangs the backbone is given three times, then put into the event log', async () => {
+test('a message that hangs the backbone is given three times, then put aside whole', async () => {
   const [poison, next] = names(2);
   const t = await tab();
   t.say(poison, { spin: true });
@@ -288,8 +299,10 @@ test('a message that hangs the backbone is given three times, then put into the 
   }
   await arrived([next]);
   assert.equal(given().filter((g) => g.cid === poison).length, 3);
-  const e = (await events()).find((x) => x.type === 'message' && x.data?.cid === poison);
-  assert.ok(e.wake && /3 times/.test(e.detail) && e.identity.name === 'Ann');
+  const e = (await events()).find((x) => x.type === 'message.undelivered' && /3 times/.test(x.detail));
+  assert.ok(e.wake && e.identity.name === 'Ann' && !JSON.stringify(e).includes(poison), 'the log and the wake have no text');
+  assert.equal(JSON.parse(readFileSync(e.file, 'utf8')).data.cid, poison, 'the message is whole in a file');
+  assert.equal(statSync(e.file).mode & 0o777, 0o600);
   await until('an empty queue', () => queue().length === 0);
   t.ws.close();
 });
@@ -420,6 +433,50 @@ test('confirmed is only what the backbone took, up to the first it has not', () 
   o.inbox.receive(msg(5));
   assert.deepEqual([o.confirmed.length, o.confirmed.at(-1), o.given.length], [before + 1, [Q, 5], 6], 'one whose confirmation got lost is confirmed again, not given again');
   rmSync(o.dir, { recursive: true });
+});
+
+test('a link that breaks while an earlier message is still being handled: the later one is not given again', () => {
+  const o = inboxFor(pair());
+  for (let n = 1; n <= 2; n++) o.inbox.receive(msg(n));
+  o.inbox.took(o.given[1]);
+  o.inbox.linkGone();
+  for (let n = 1; n <= 2; n++) o.inbox.receive(msg(n));
+  assert.deepEqual(o.given.map((m) => m.data), [1, 2]);
+  o.inbox.took(o.given[0]);
+  assert.deepEqual(o.confirmed.at(-1), [Q, 2]);
+  rmSync(o.dir, { recursive: true });
+});
+
+test('a file that is not there, or holds half a line, takes nothing else with it', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mist-q-'));
+  const file = join(dir, 'queue.jsonl');
+  const cfg = { wisp: 'fam', queueBytes: 20000, queueEntries: 50 };
+  const k = pair();
+  const a = new HeldQueue(dir, cfg);
+  const sent = [];
+  a.linkReady((l) => sent.push(JSON.parse(l)), k.publicKey);
+  a.add('frame', { raw: '1' }, { tab: 't' });
+  rmSync(file);
+  a.confirm(sent[0].q, 1);
+  assert.equal(a.entries.length, 0, 'confirmed without a file');
+  // A power cut in the middle of a line.
+  a.linkGone();
+  for (const raw of ['2', '3']) a.add('frame', { raw }, { tab: 't' });
+  const text = readFileSync(file, 'utf8');
+  writeFileSync(file, text.slice(0, -20));
+  const b = new HeldQueue(dir, cfg);
+  b.add('frame', { raw: '4' }, { tab: 't' });
+  const raws = (q) => { const l = []; q.linkReady((x) => l.push(JSON.parse(x)), k.publicKey); q.linkGone(); return l.filter((e) => e.k === 'frame').map((e) => JSON.parse(unseal(k, { ...e, wisp: 'fam' }, e.s)).raw); };
+  assert.deepEqual(raws(b), ['2', '4']);
+  assert.deepEqual(raws(new HeldQueue(dir, cfg)), ['2', '4'], 'and after another start');
+  assert.equal(readFileSync(file, 'utf8').split('\n').filter(Boolean).every((l) => { try { return JSON.parse(l).t === 'held'; } catch { return false; } }), true, 'the damage is told once and then gone');
+  // A disk that takes only part of a line.
+  const c = new HeldQueue(dir, cfg);
+  const before = readFileSync(file, 'utf8');
+  c.write = (fd, line) => writeSync(fd, line.subarray(0, 30));
+  assert.equal(c.add('frame', { raw: '5' }, { tab: 't' }), false);
+  assert.equal(readFileSync(file, 'utf8'), before, 'nothing half-written stays');
+  rmSync(dir, { recursive: true });
 });
 
 test('the edge\'s queue is bounded, and says what did not fit', () => {

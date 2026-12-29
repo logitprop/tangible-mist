@@ -131,7 +131,9 @@ Backbone ctx:
   pushTo(who, {title, body, url, tag})   a push notification to a person (invite name),
                              an endpoint id or '*'; resolves to {sent, gone, failed}
   cleanup(fn)
-  With no onMessage handler installed, endpoint messages reach you as `message` events;
+  With no onMessage handler installed, endpoint messages reach you as `message` events
+  (behind an edge as `message.undelivered`: the event names a file with the message, whose
+  text goes into no log);
   with no onJoin handler, new tabs reach you as `endpoint.new`.
 
 Constraints of the browser:

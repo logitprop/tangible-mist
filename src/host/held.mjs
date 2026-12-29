@@ -109,7 +109,7 @@ export class HeldInbox {
       // what stops it.
       const tries = this.state.head?.id === e.id ? this.state.head.tries + 1 : 1;
       if (tries > TRIES) {
-        this.wisp.log('message', { endpoint: from.ep.id, identity: from.ep.identity, module: frame.module, data: frame.data, detail: `the backbone was given this ${TRIES} times and never finished with it; it is not given again`, ...this.wisp.untrusted });
+        this.wisp.undelivered({ endpoint: from.ep.id, identity: from.ep.identity, module: frame.module, id: e.id }, frame.data, `the backbone was given it ${TRIES} times and never finished with it`);
         return 'taken';
       }
       this.state.head = { id: e.id, tries };
@@ -181,10 +181,11 @@ export class HeldInbox {
     this.pump();
   }
 
-  // The edge sends what it has no confirmation for again; only what the backbone has now stays.
+  // The edge sends again what it has no confirmation for. What was given to the backbone stays
+  // here, also what it has finished with but an earlier one keeps from being confirmed.
   linkGone() {
     this.deaf = false;
-    this.entries = this.entries.filter((e) => e.state === 'given');
+    this.entries = this.entries.filter((e) => e.state !== 'new');
     this.bytes = this.entries.reduce((sum, e) => sum + e.size, 0);
   }
 

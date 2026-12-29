@@ -57,6 +57,8 @@ const within = (promise, ms, what) => Promise.race([promise, new Promise((_, rej
 const overview = async (w = 'fam') => JSON.parse(await mist('wisps')).find((x) => x.id === w);
 const events = async (w = 'fam') => JSON.parse(await mist('events', w, '--since', '0', '--json'));
 const sha = (s) => createHash('sha256').update(s).digest('hex');
+// This wisp has no message handler, so what members say ends in files; the events name them.
+const said = async (w = 'fam') => (await events(w)).filter((e) => e.type === 'message.undelivered').map((e) => ({ ...e, ...JSON.parse(readFileSync(e.file, 'utf8')) }));
 
 let coreProc, edgeProc, coreKey, edgeKey, browser;
 const pushService = { server: null, received: [] };
@@ -223,7 +225,7 @@ test('in a real browser: code pushed at the core runs in a tab at the edge; what
   assert.equal(builtResult.audio, 'loaded', 'the blob: sound loaded');
   assert.deepEqual(builtResult.blocked, [], 'no stylesheet, font or sound the page built was blocked');
   await mist('rm', 'fam', ep.id, 'built');
-  const msg = await until('the message', async () => (await events()).find((e) => e.type === 'message' && e.data?.say === 'hi from Bo'));
+  const msg = await until('the message', async () => (await said()).find((e) => e.data?.say === 'hi from Bo'));
   assert.equal(msg.untrusted, true);
   const err = await until('the error', async () => (await events()).find((e) => e.type === 'error' && e.endpoint === ep.id));
   assert.equal(err.untrusted, true);
@@ -308,14 +310,14 @@ test('while the core is away: the operator\'s text, a queue on disk, and everyth
   const again = await t1.next('welcome', from);
   assert.equal(again.endpoint, welcome.endpoint, 'the tab is the same endpoint');
   const ns = await until('the held messages', async () => {
-    const got = (await events()).filter((e) => e.type === 'message' && e.identity?.name === 'Cy');
+    const got = (await said()).filter((e) => e.identity?.name === 'Cy');
     return got.length === 4 && got;
   });
   assert.deepEqual(ns.map((e) => e.data.n), [1, 2, 3, 4]);
-  for (const e of ns) assert.ok(e.queuedAt >= sentFrom && e.queuedAt <= sentBy && Date.parse(e.ts) - e.queuedAt > 1000, 'each keeps the time it was sent');
+  for (const e of ns) assert.ok(e.from.queuedAt >= sentFrom && e.from.queuedAt <= sentBy && Date.parse(e.ts) - e.from.queuedAt > 1000, 'each keeps the time it was sent');
   t1.send({ t: 'msg', module: 'chat', data: { n: 5 } });
-  const now = await until('a message sent now', async () => (await events()).find((e) => e.type === 'message' && e.data?.n === 5));
-  assert.equal(now.queuedAt, undefined, 'one sent with the core there was not held');
+  const now = await until('a message sent now', async () => (await said()).find((e) => e.data?.n === 5));
+  assert.equal(now.from.queuedAt, undefined, 'one sent with the core there was not held');
   await until('the queue to be empty once handed over', () => queue() === '');
   await until('t2 offline at the core', async () => (await overview()).endpoints.filter((e) => e.identity?.name === 'Cy' && e.connected).length === 1);
   t1.ws.close();

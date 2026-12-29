@@ -234,7 +234,7 @@ export class Wisp {
         if (m.ok) this.link?.inbox.backboneUp();
         break;
       case 'took': this.link?.inbox.took(m); break;
-      case 'forward': this.log('message', { endpoint: m.from.endpoint, identity: m.from.identity, module: m.from.module, data: m.data, ...(m.from.queuedAt ? { queuedAt: m.from.queuedAt } : {}), ...this.untrusted }); break;
+      case 'forward': this.undelivered(m.from, m.data, 'the backbone has no handler for messages', { asEvent: true }); break;
       case 'forward-join': this.log('endpoint.new', { endpoint: m.endpoint.id, identity: m.endpoint.identity, caps: m.endpoint.caps }); break;
       case 'notify': this.log('notify', { title: m.title, data: m.data, module: m.module }); break;
       case 'send': {
@@ -435,6 +435,22 @@ export class Wisp {
     return ep;
   }
 
+  // A message no backbone code took. On a private network it is an event, with its data. What
+  // members of a public wisp say goes into no log and no wake, where it would reach whatever
+  // the wake opens: it is kept whole in a file, and the event only names that.
+  undelivered(from, data, why, { asEvent = false } = {}) {
+    if (!this.meta.edge && asEvent) {
+      this.log('message', { ...from, data, ...(why === 'backbone not running' ? { detail: why } : {}) });
+      return;
+    }
+    const dir = join(this.dir, 'undelivered');
+    const id = from.id ?? newId('m');
+    const file = join(dir, `${id.replace(/[^\w-]/g, '_')}.json`);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(file, JSON.stringify({ why, at: new Date().toISOString(), from, data }, null, 2), { mode: 0o600 });
+    this.log('message.undelivered', { endpoint: from.endpoint, identity: from.identity, file, detail: `message ${id} was not delivered (${why}), see ${file}`, ...this.untrusted });
+  }
+
   heard(ep) {
     ep.lastBeat = Date.now();
     if (ep.silent) {
@@ -475,7 +491,7 @@ export class Wisp {
       case 'msg': {
         const from = { endpoint: ep.id, identity: ep.identity, module: m.module, ...(queuedAt ? { queuedAt } : {}) };
         if (!this.toBackbone({ t: 'msg', from, data: m.data })) {
-          this.log('message', { ...from, data: m.data, detail: 'backbone not running', ...this.untrusted });
+          this.undelivered(from, m.data, 'backbone not running', { asEvent: true });
         }
         break;
       }
@@ -779,6 +795,7 @@ function groupKey(e) {
     case 'error': return `error|${e.source}|${e.module ?? ''}|${e.name}: ${e.message}`;
     case 'outside.code': return `outside.code|${e.module ?? ''}|${e.site}`;
     case 'message': return `message|${e.endpoint}|${e.module ?? ''}`;
+    case 'message.undelivered': return `${e.type}|${e.endpoint}`;
     case 'notify': return `notify|${e.module ?? ''}|${e.title}`;
     case 'code.pushed': return `code|${e.target}|${e.name}`;
     case 'code.removed': return `code|${e.target}|${e.module}`;

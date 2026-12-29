@@ -5,7 +5,7 @@
 //
 // Numbers rise by one within a queue, and a queue lasts as long as this process. The file
 // survives it: entries of an earlier queue keep their numbers and go first.
-import { openSync, writeSync, fsyncSync, closeSync, readFileSync, truncateSync, rmSync, writeFileSync, renameSync } from 'node:fs';
+import { openSync, writeSync, fsyncSync, closeSync, fstatSync, ftruncateSync, readFileSync, truncateSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { readJson, writeJson } from '../shared/files.mjs';
@@ -45,7 +45,7 @@ export class HeldQueue {
   add(k, payload, { tab = null, at = Date.now() } = {}) {
     const text = JSON.stringify(payload);
     // With the core there, entries stay for a moment only; a large upload needs the room.
-    const room = this.cfg.queueBytes * (this.out ? 4 : 1);
+    const room = this.cfg.queueBytes * (this.out ? 2 : 1);
     if (this.entries.length >= this.cfg.queueEntries || (k === 'frame' && this.bytes + text.length * 1.4 > room)) {
       this.state.dropped++;
       this.saveState();
@@ -73,11 +73,18 @@ export class HeldQueue {
     try {
       const fd = openSync(this.file, 'a', 0o600);
       try {
-        writeSync(fd, `${entry.line}\n`);
+        const line = Buffer.from(`${entry.line}\n`);
+        const { size } = fstatSync(fd);
+        // On a nearly full disk only a part may fit, without an error. The next entry must
+        // not be glued to it.
+        if (this.write(fd, line) < line.length) {
+          ftruncateSync(fd, size);
+          throw Object.assign(new Error('short write'), { code: 'short write' });
+        }
         if (!this.out) fsyncSync(fd);
       } finally { closeSync(fd); }
     } catch (err) {
-      console.error(`the queue could not be written: ${err.code}`);
+      this.trouble(err);
       return false;
     }
     if (!this.out) {
@@ -87,10 +94,15 @@ export class HeldQueue {
     return true;
   }
 
+  write(fd, line) { return writeSync(fd, line); }
+
   // Only for noticing what is missing; the messages do not depend on it.
   saveState() {
-    try { writeJson(this.stateFile, this.state); } catch (err) { console.error(`the queue's state could not be written: ${err.code}`); }
+    try { writeJson(this.stateFile, this.state); } catch (err) { this.trouble(err); }
   }
+
+  // A disk that fails must not take the edge down: what has a link still arrives.
+  trouble(err) { console.error(`the queue could not be written: ${err.code ?? err.name}`); }
 
   // ---- out
 
@@ -120,7 +132,7 @@ export class HeldQueue {
     try {
       const fd = openSync(this.file, 'a', 0o600);
       try { fsyncSync(fd); } finally { closeSync(fd); }
-    } catch (err) { console.error(`the queue could not be written: ${err.code}`); }
+    } catch (err) { this.trouble(err); }
     const { q, n } = this.entries.at(-1);
     this.state.last = { q, n };
     this.saveState();
@@ -157,7 +169,7 @@ export class HeldQueue {
     this.sent = sent;
     this.gone += removed;
     if (!this.entries.length) {
-      truncateSync(this.file, 0);
+      try { truncateSync(this.file, 0); } catch (err) { this.trouble(err); }
       this.gone = 0;
       if (this.state.last) {
         this.state.last = null;
@@ -168,17 +180,20 @@ export class HeldQueue {
   }
 
   rewrite() {
-    writeFileSync(`${this.file}.new`, this.entries.map((e) => `${e.line}\n`).join(''), { mode: 0o600 });
-    renameSync(`${this.file}.new`, this.file);
     this.gone = 0;
+    try {
+      writeFileSync(`${this.file}.new`, this.entries.map((e) => `${e.line}\n`).join(''), { mode: 0o600 });
+      renameSync(`${this.file}.new`, this.file);
+    } catch (err) { this.trouble(err); }
   }
 
   // ---- what an earlier process left
 
   load() {
     const { last } = this.state;
-    let lines = [];
-    try { lines = readFileSync(this.file, 'utf8').split('\n').filter(Boolean); } catch (err) { if (err.code !== 'ENOENT') throw err; }
+    let text = '';
+    try { text = readFileSync(this.file, 'utf8'); } catch (err) { if (err.code !== 'ENOENT') throw err; }
+    const lines = text.split('\n').filter(Boolean);
     const old = [];
     let damaged = 0;
     for (const line of lines) {
@@ -195,6 +210,9 @@ export class HeldQueue {
     const there = Math.max(0, ...this.entries.filter((e) => e.q === last?.q).map((e) => e.n));
     if (last && there < last.n) this.add('log', { type: 'queue.gap', detail: `the queue should end with entry ${last.n}, but ends with ${there || 'nothing'}` });
     if (old.length) this.adopt(old);
+    // Only now, with everything in memory: half a line at the end would have the next entry
+    // glued to it, and what is damaged would be told again at every start.
+    if (damaged || old.length || (text && !text.endsWith('\n'))) this.rewrite();
   }
 
   // The queue of the first version: tabs opening, speaking and closing, without numbers.
@@ -210,6 +228,5 @@ export class HeldQueue {
         if (OLD_FRAMES.has(type)) this.add('frame', { session, endpoint: hello?.endpoint ?? null, raw: e.raw }, { tab: e.tab, at: e.at ?? Date.now() });
       }
     }
-    this.rewrite();
   }
 }

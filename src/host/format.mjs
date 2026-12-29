@@ -12,6 +12,7 @@ export function formatEvent(e, { stackLines = 3, maxData = 400 } = {}) {
         + (e.repeated ? ` (repeated ${e.repeated} more times over ${Math.round(e.overMs / 1000)}s)` : '');
       break;
     case 'message': body = `from ${who}${mod}: ${brief(e.data, maxData)}`; break;
+    case 'message.undelivered': body = `${who} ${e.detail}`; break;
     case 'notify': body = `backbone${mod}: ${e.title}${e.data !== undefined ? ` ${brief(e.data, maxData)}` : ''}`; break;
     case 'endpoint.new':
     case 'endpoint.connected': body = `${who} ${brief(e.caps, 200)}`; break;

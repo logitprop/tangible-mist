@@ -114,7 +114,7 @@ async function install(name, version) {
   try {
     mod = await import(pathToFileURL(join(codeDir, name, `${version}.mjs`)).href);
   } catch (err) {
-    failed.add(name);
+    if (!modules.has(name)) failed.add(name); // else the version before runs on
     reportError(err, { module: name, version, phase: 'import' });
     post({ t: 'module.status', name, version, ok: false, phase: 'import', running: modules.get(name)?.version ?? null });
     return;

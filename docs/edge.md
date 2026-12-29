@@ -79,7 +79,10 @@ unconfirmed again and the core skips what it has.
   edge, and the agent is woken (`queue.waiting`).
 - **A handler that throws has taken the message**; one whose promise does not settle within
   20 s has, too (`queue.slow`). A message that hangs the backbone is given to it three
-  times, then put into the event log. So no single message can stop the others for good.
+  times, then put aside. So no single message can stop the others for good.
+- **What members say goes into no log and no wake.** A message nobody took (no handler, or
+  put aside) is kept whole in a file, `undelivered/<id>.json` in the wisp's directory on the
+  core, and the event `message.undelivered` names only the file.
 - **Missing numbers are noticed.** The core first asks again, by making the link anew. What
   is missing then as well is reported (`queue.gap`).
 - **`from.queuedAt`** is there when a message had to wait: the time the edge took it in.
