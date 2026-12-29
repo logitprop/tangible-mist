@@ -1,6 +1,6 @@
 // What the edge keeps on its disk: sessions and invites (hashes only), how the wisp looks
-// as an app, the gate's keys, and the queue of what tabs sent while the core was away.
-import { readFileSync, appendFileSync, rmSync, existsSync, statSync } from 'node:fs';
+// as an app, and the gate's keys. What members said and the core has not confirmed is in
+// held.mjs.
 import { join } from 'node:path';
 import { randomBytes, createHash } from 'node:crypto';
 import { readJson, writeJson } from '../shared/files.mjs';
@@ -15,12 +15,6 @@ export class EdgeStore {
     this.invites = readJson(join(dir, 'invites.json')) ?? {};
     this.app = readJson(join(dir, 'app.json')) ?? {};
     this.gateKeys = readJson(join(dir, 'gate-keys.json'));
-    this.queueFile = join(dir, 'queue.jsonl');
-    this.queued = { entries: 0, bytes: 0, dropped: 0 };
-    if (existsSync(this.queueFile)) {
-      this.queued.bytes = statSync(this.queueFile).size;
-      this.queued.entries = readFileSync(this.queueFile, 'utf8').split('\n').filter(Boolean).length;
-    }
   }
 
   save(what) {
@@ -59,7 +53,8 @@ export class EdgeStore {
     const h = hash(secret ?? '');
     const s = this.sessions[h];
     if (!s) return null;
-    if (Date.now() - Date.parse(s.created) > this.cfg.sessionDays * 86400000) {
+    // It ends when it has been unused for so long, not so long after it was made.
+    if (Date.now() - Date.parse(s.used ?? s.created) > this.cfg.sessionDays * 86400000) {
       delete this.sessions[h];
       this.save('sessions');
       return null;
@@ -67,6 +62,15 @@ export class EdgeStore {
     // A session made behind the gate works only for the gate identity that made it.
     if (s.gate && s.gate !== claims?.email) return null;
     return { hash: h, identity: s.identity, framed: Boolean(s.framed) };
+  }
+
+  // Noted once a day; the date if it is new, for the core to know.
+  touch(h) {
+    const s = this.sessions[h];
+    if (!s || (s.used && Date.now() - Date.parse(s.used) < 86400000)) return null;
+    s.used = new Date().toISOString();
+    this.save('sessions');
+    return s.used;
   }
 
   revoke(h) {
@@ -77,7 +81,7 @@ export class EdgeStore {
   }
 
   sessionList() {
-    return Object.fromEntries(Object.entries(this.sessions).map(([h, s]) => [h, { identity: s.identity, created: s.created }]));
+    return Object.fromEntries(Object.entries(this.sessions).map(([h, s]) => [h, { identity: s.identity, created: s.created, ...(s.used ? { used: s.used } : {}) }]));
   }
 
   setApp(app) {
@@ -88,34 +92,5 @@ export class EdgeStore {
   setGateKeys(jwks) {
     this.gateKeys = jwks;
     this.save('gate-keys');
-  }
-
-  // ---- the away queue: bounded, on disk, deleted once it has been handed over
-
-  enqueue(entry) {
-    const line = JSON.stringify(entry) + '\n';
-    const frame = entry.t === 'frame';
-    if (this.queued.entries >= this.cfg.queueEntries || (frame && this.queued.bytes + line.length > this.cfg.queueBytes)) {
-      this.queued.dropped++;
-      return false;
-    }
-    appendFileSync(this.queueFile, line);
-    this.queued.entries++;
-    this.queued.bytes += line.length;
-    return true;
-  }
-
-  // Every entry, in order, and the queue is gone.
-  drain() {
-    let entries = [];
-    try {
-      entries = readFileSync(this.queueFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
-    } catch (err) {
-      if (err.code !== 'ENOENT') throw err;
-    }
-    rmSync(this.queueFile, { force: true });
-    const dropped = this.queued.dropped;
-    this.queued = { entries: 0, bytes: 0, dropped: 0 };
-    return { entries, dropped };
   }
 }

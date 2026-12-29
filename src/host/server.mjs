@@ -83,7 +83,7 @@ export function startServer() {
         if (!session) return page(res, 403, 'Not invited', '<p>Open the invite link you were given to join this wisp.</p>');
         return page(res, 200, appOf(wisp.id, wisp.meta.app).name, shellBody(), {
           bare: true, shell: true, head: shellHead(wisp.id, wisp.meta.app, { credentials: config.strict }),
-          headers: config.csp ? {} : { 'content-security-policy-report-only': WATCH_SCRIPTS },
+          headers: { 'set-cookie': signedIn(wisp, cookie(req)), ...(config.csp ? {} : { 'content-security-policy-report-only': WATCH_SCRIPTS }) },
         });
       }
     }
@@ -91,6 +91,16 @@ export function startServer() {
     if (parts[0] === 'api' && !config.apiPort) return apiRoute(req, res, parts, url);
 
     page(res, 404, 'Not found', '<p>Nothing here.</p>');
+  }
+
+  // The session's cookie, with its full time ahead of it: set on joining and again with every
+  // page, so a device in use stays signed in. On the tailnet, over HTTPS, it also works where a
+  // wisp is framed by another site (a harness viewer's pane); Partitioned keeps that login
+  // apart from the top-level one. A public host is never framed, so it uses the plain,
+  // stricter Lax.
+  function signedIn(wisp, secret) {
+    const sameSite = secure && !config.strict ? 'SameSite=None; Secure; Partitioned' : `SameSite=Lax${secure ? '; Secure' : ''}`;
+    return sessionCookie(secret, `/w/${encodeURIComponent(wisp.id)}/`, Math.round(config.sessionDays * 86400), sameSite);
   }
 
   async function join_(req, res, wisp, inviteToken) {
@@ -113,11 +123,7 @@ export function startServer() {
     }
     wisp.log('invite.redeemed', { identity: redeemed.identity }, { wake: false });
     const path = `/w/${encodeURIComponent(wisp.id)}/`;
-    // On the tailnet, over HTTPS, the cookie also works where a wisp is framed by another
-    // site (a harness viewer's pane); Partitioned keeps that login apart from the top-level
-    // one. A public host is never framed, so it uses the plain, stricter Lax.
-    const sameSite = secure && !config.strict ? 'SameSite=None; Secure; Partitioned' : `SameSite=Lax${secure ? '; Secure' : ''}`;
-    res.writeHead(303, { location: path, 'set-cookie': sessionCookie(redeemed.secret, path, Math.round(config.sessionDays * 86400), sameSite) });
+    res.writeHead(303, { location: path, 'set-cookie': signedIn(wisp, redeemed.secret) });
     res.end();
   }
 

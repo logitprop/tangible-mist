@@ -201,7 +201,7 @@ On a host the open internet reaches, set `MIST_PROFILE=public` and `MIST_API_POR
 - the agent API listens only on `127.0.0.1:$MIST_API_PORT`; the browser port has no `/api`;
 - a stranger gets the same answers whether a wisp exists or not, and the manifest and icon
   need the session;
-- cookies are `SameSite=Lax` (and `Secure` over HTTPS), sessions end after 90 days
+- cookies are `SameSite=Lax` (and `Secure` over HTTPS), sessions end after 90 days unused
   (`MIST_SESSION_DAYS`), and `mist sessions` / `mist revoke` sign devices out;
 - the wisp page gets a strict CSP (no third-party origins, no framing), and every response
   `nosniff`;

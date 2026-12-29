@@ -190,6 +190,7 @@ export class Wisp {
       },
     });
     this.worker = w;
+    this.link?.inbox.backboneUp();
     this.backboneQuiet = 0; // ms without a heartbeat while the host itself was running
     this.backboneSilent = false;
     this.backboneStuck = false;
@@ -198,6 +199,7 @@ export class Wisp {
     w.on('exit', (code) => {
       if (this.worker !== w) return;
       this.worker = null;
+      this.link?.inbox.backboneGone();
       this.log('backbone.exited', { detail: `exit code ${code}` });
     });
   }
@@ -205,6 +207,7 @@ export class Wisp {
   async restartBackbone() {
     const old = this.worker;
     this.worker = null;
+    this.link?.inbox.backboneGone();
     await old?.terminate();
     this.startBackbone();
     this.log('backbone.restarted', {}, { wake: false });
@@ -225,7 +228,12 @@ export class Wisp {
     switch (m.t) {
       case 'hb': break;
       case 'error': this.log('error', m); break;
-      case 'module.status': this.backbone.status[m.name] = statusOf(m); this.save('backbone'); break;
+      case 'module.status':
+        this.backbone.status[m.name] = statusOf(m);
+        this.save('backbone');
+        if (m.ok) this.link?.inbox.backboneUp();
+        break;
+      case 'took': this.link?.inbox.took(m); break;
       case 'forward': this.log('message', { endpoint: m.from.endpoint, identity: m.from.identity, module: m.from.module, data: m.data, ...(m.from.queuedAt ? { queuedAt: m.from.queuedAt } : {}), ...this.untrusted }); break;
       case 'forward-join': this.log('endpoint.new', { endpoint: m.endpoint.id, identity: m.endpoint.identity, caps: m.endpoint.caps }); break;
       case 'notify': this.log('notify', { title: m.title, data: m.data, module: m.module }); break;
@@ -378,15 +386,7 @@ export class Wisp {
         ep = this.connectEndpoint(ws, session, m);
         return;
       }
-      ep.lastBeat = Date.now();
-      if (ep.silent) {
-        ep.silent = false;
-        this.log('endpoint.responsive', { endpoint: ep.id, identity: ep.identity }, { wake: false });
-      }
-      if (ep.asleep) {
-        ep.asleep = false;
-        this.log('endpoint.awake', { endpoint: ep.id, identity: ep.identity }, { wake: false });
-      }
+      this.heard(ep);
       this.fromEndpoint(ep, m, how?.queuedAt);
     });
     ws.on('close', () => {
@@ -433,6 +433,33 @@ export class Wisp {
       this.log('endpoint.new', { endpoint: ep.id, identity: ep.identity, caps: ep.caps, detail: 'backbone not running' });
     }
     return ep;
+  }
+
+  heard(ep) {
+    ep.lastBeat = Date.now();
+    if (ep.silent) {
+      ep.silent = false;
+      this.log('endpoint.responsive', { endpoint: ep.id, identity: ep.identity }, { wake: false });
+    }
+    if (ep.asleep) {
+      ep.asleep = false;
+      this.log('endpoint.awake', { endpoint: ep.id, identity: ep.identity }, { wake: false });
+    }
+  }
+
+  // Whom an entry of the edge's queue is from: the tab if it is open, else what the edge
+  // noted of it. Null for a device that has been signed out since.
+  heldFrom(tab, { session, endpoint } = {}) {
+    const sock = this.link?.tabs.get(tab);
+    const live = sock && [...this.endpoints.values()].find((ep) => ep.socket === sock);
+    if (live) {
+      this.heard(live);
+      return { ep: live };
+    }
+    const s = /^[0-9a-f]{64}$/.test(session ?? '') && Object.hasOwn(this.sessions, session) ? this.sessions[session] : null;
+    if (!s) return null;
+    const known = this.endpoints.get(endpoint);
+    return { ep: known?.session === session ? known : { id: `gone-${tab}`, identity: s.identity } };
   }
 
   fromEndpoint(ep, m, queuedAt) {
@@ -636,8 +663,15 @@ export class Wisp {
   sessionsFromEdge(list) {
     this.sessions = {};
     for (const [h, s] of Object.entries(list ?? {})) {
-      if (/^[0-9a-f]{64}$/.test(h)) this.sessions[h] = { identity: s?.identity ?? null, created: String(s?.created ?? '') };
+      if (/^[0-9a-f]{64}$/.test(h)) this.sessions[h] = { identity: s?.identity ?? null, created: String(s?.created ?? ''), ...(s?.used ? { used: String(s.used) } : {}) };
     }
+    this.save('sessions');
+  }
+
+  sessionUsed(m) {
+    const s = /^[0-9a-f]{64}$/.test(m.hash ?? '') && Object.hasOwn(this.sessions, m.hash) ? this.sessions[m.hash] : null;
+    if (!s || !Number.isFinite(Date.parse(m.used))) return;
+    s.used = new Date(m.used).toISOString();
     this.save('sessions');
   }
 
@@ -684,10 +718,16 @@ export class Wisp {
     const h = hash(secret ?? '');
     const s = this.sessions[h];
     if (!s) return null;
-    if (Date.now() - Date.parse(s.created) > config.sessionDays * 86400000) {
+    // It ends when it has been unused for so long, not so long after it was made. (Used is
+    // noted once a day.)
+    if (Date.now() - Date.parse(s.used ?? s.created) > config.sessionDays * 86400000) {
       delete this.sessions[h];
       this.save('sessions');
       return null;
+    }
+    if (!s.used || Date.now() - Date.parse(s.used) > 86400000) {
+      s.used = new Date().toISOString();
+      this.save('sessions');
     }
     return { hash: h, identity: s.identity };
   }
@@ -697,6 +737,7 @@ export class Wisp {
       id: h.slice(0, 12),
       identity: s.identity,
       created: s.created,
+      used: s.used ?? null,
       endpoints: [...this.endpoints.values()].filter((e) => e.session === h).map((e) => ({ id: e.id, connected: Boolean(e.socket), lastSeen: e.lastSeen })),
     }));
   }

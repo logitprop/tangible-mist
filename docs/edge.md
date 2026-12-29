@@ -1,6 +1,6 @@
 # The edge: a public wisp whose backbone stays home
 
-**Status: built and tested (`test/edge.test.mjs`); not yet deployed anywhere.**
+**Status: in use since December 2026 (`test/edge.test.mjs`, `test/held.test.mjs`).**
 
 A wisp normally lives in one host process: the browser sockets, the join flow, the
 backbone, the event log and the agent API side by side. That's fine on a private network.
@@ -43,6 +43,8 @@ flowchart LR
    edge only its hash, the identity and the expiry. The join flow runs on the edge: opening
    the link shows a button, the click redeems it, and the edge sets a session cookie whose
    secret it never stores (only its hash). Revoking a session is a message from the core.
+   A session ends when it has not been used for `MIST_SESSION_DAYS`: each page load sends
+   the cookie again with its full time, and a connecting tab counts as use.
 3. **Accepts browser sockets** only with a valid session cookie and the exact Origin of
    its public URL, and with a valid access-gate token when a gate is configured (below).
    Every connection is rate-limited and size-capped before anything is passed on, and
@@ -52,16 +54,47 @@ flowchart LR
    `close` when the socket goes. Frames from tabs are passed on only if their type is
    one the wrapper sends. Pings for the hang check travel over the link.
 5. **Holds the fort while the core is away.** With no link, a signed-in tab gets an
-   `away` message whose text the operator sets (an environment variable), and what the
-   tab sends goes into a bounded queue on the edge's disk. When the link comes back, the
-   edge replays it in order: each tab's `open`, its queued frames, and a `close` for tabs
-   that left meanwhile. A held message carries the time the edge took it in, which the
-   backbone gets as `from.queuedAt`. A tab that loads while the core is away shows the away text and
-   stays empty until the core is back.
+   `away` message whose text the operator sets (an environment variable). A tab that loads
+   while the core is away shows that text and stays empty until the core is back.
+6. **Keeps every message until the backbone has it.** See below.
 
 The edge serves exactly the routes the public profile already has. Before the session
 check it answers only: the join page (GET shows, POST redeems), the fixed framework files
 and the service worker. Everything else is a 404 that does no further work.
+
+## Every message is confirmed before it is forgotten
+
+What a member says goes through one queue on the edge, whether the core is there or not:
+each message gets a number and is written down, sent if there is a link, and deleted only
+when the core has confirmed it. The core confirms once the backbone has taken the message,
+which is after its handlers have run, and after it has noted the number on its own disk. If
+the link breaks, or either side is restarted or killed, the edge sends everything
+unconfirmed again and the core skips what it has.
+
+- **It can come twice in one case:** the core dies after the backbone took a message and
+  before the number was noted. Each message therefore carries `from.id`, the same both
+  times; a backbone that must not act twice drops an id it has seen.
+- **A backbone that is not running takes nothing.** Nor does one with a module that did not
+  load or mount: the message might have been meant for that one. The messages stay on the
+  edge, and the agent is woken (`queue.waiting`).
+- **A handler that throws has taken the message**; one whose promise does not settle within
+  20 s has, too (`queue.slow`). A message that hangs the backbone is given to it three
+  times, then put into the event log. So no single message can stop the others for good.
+- **Missing numbers are noticed.** The core first asks again, by making the link anew. What
+  is missing then as well is reported (`queue.gap`).
+- **`from.queuedAt`** is there when a message had to wait: the time the edge took it in.
+
+**On the edge's disk the messages are sealed** to a key only the core has: per message a
+fresh X25519 key, HKDF-SHA256, AES-256-GCM. Readable are only the queue's id, the number,
+the kind of entry, the tab's id and the time, and these are bound to the sealed part, as is
+the wisp. The core sends the public key over the authenticated link; until an edge has it
+for the first time, entries lie open, and the core reports that (`queue.unsealed`).
+
+Not covered: someone who controls the running edge still reads messages as they pass. This
+only protects what lies on the disk and in backups.
+
+A new edge needs a core that can confirm, so update the core first. With an older core the
+messages wait on the edge.
 
 ## What the core does differently
 
@@ -176,14 +209,15 @@ mist invite family --name Sam              # the link now points at the edge
 | `MIST_EDGE_WISP` | (required) | the one wisp this edge serves |
 | `MIST_PUBLIC_URL` | (required) | the address browsers use; sockets must come from exactly this origin |
 | `MIST_CORE_KEY` | none: every link refused | the core's public key |
-| `MIST_STATE` | `var-edge/` | keys, sessions, invites, the away queue |
+| `MIST_STATE` | `var-edge/` | keys, sessions, invites, the queue of unconfirmed messages |
+| `MIST_SESSION_DAYS` | 90 | how long a device may be unused before it is signed out |
 | `MIST_PORT`, `MIST_BIND` | 5285, 127.0.0.1 | for browsers, behind a proxy or tunnel |
 | `MIST_LINK_PORT`, `MIST_LINK_BIND` | 5287, 127.0.0.1 | for the core only |
 | `MIST_AWAY_MESSAGE` | a neutral line | shown on signed-in tabs while the core is away |
 | `MIST_CLIENT_IP_HEADER` | none | the proxy's header naming the client, for the join limit |
 | `MIST_JOIN_RATE` | `0.1,5` | joins per second per address, and the burst |
 | `MIST_RATE` | `40,200` | messages per second per tab, and the burst |
-| `MIST_QUEUE_BYTES` | 16 MB | how much the away queue may hold |
+| `MIST_QUEUE_BYTES` | 16 MB | how much the queue may hold while the core is away |
 | `MIST_FRAME_ANCESTORS` | none: no frames | who may frame the pages of a session made from a `--framed` invite |
 | `MIST_GATE_ISSUER`, `MIST_GATE_AUD`, `MIST_GATE_HEADER` | off | turn the gate check on; the core then needs `mist link ... --gate-keys <the gate's key URL>` |
 
