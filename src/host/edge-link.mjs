@@ -177,7 +177,7 @@ export class EdgeLink {
   }
 
   sendApp() {
-    this.send({ t: 'app', app: this.wisp.meta.app ?? {} });
+    this.send({ t: 'app', app: this.wisp.appearance() });
   }
 
   async sendGateKeys() {

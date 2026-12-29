@@ -55,12 +55,20 @@ flowchart LR
    one the wrapper sends. Pings for the hang check travel over the link.
 5. **Holds the fort while the core is away.** With no link, a signed-in tab gets an
    `away` message whose text the operator sets (an environment variable). A tab that loads
-   while the core is away shows that text and stays empty until the core is back.
+   while the core is away shows that text and stays empty until the core is back, unless the
+   wisp has a stand-in (docs/stand-in.md) that answers on the device.
 6. **Keeps every message until the backbone has it.** See below.
 
 The edge serves exactly the routes the public profile already has. Before the session
-check it answers only: the join page (GET shows, POST redeems), the fixed framework files
-and the service worker. Everything else is a 404 that does no further work.
+check it answers only: the join page (GET shows, POST redeems), the fixed framework files,
+the service worker, and whether the asking browser is itself signed in (`/w/<wisp>/signed-in`,
+to the wisp's own pages only). Everything else is a 404 that does no further work, except
+that every request a browser marks as one for a service worker (`Service-Worker: script`)
+gets the fixed one, whatever its path (docs/stand-in.md, "If someone takes over an edge").
+
+A page that is refused for want of a session says so in a header of the edge's own
+(`x-mist: signed-out`). If a person opened it, the browser is told to delete the site's
+storage, too, but never its cookies.
 
 ## Every message is confirmed before it is forgotten
 
@@ -169,6 +177,11 @@ key; or push code to the core.
 same-origin rules, so a captured edge's code could read the other wisp's pages with its
 members' cookies.
 
+**Afterwards, on members' devices.** Their own code there, and a service worker they may have
+registered, go at the next contact with the clean edge. Start it with a new `MIST_EPOCH`, and
+every device also deletes the page, code and data a stand-in kept. Better still, move the wisp
+to a new address and invite everyone anew.
+
 ## Access gate: two variants
 
 - **With a gate in front** (for example Cloudflare Access with a one-time code by email):
@@ -221,6 +234,7 @@ mist invite family --name Sam              # the link now points at the edge
 | `MIST_JOIN_RATE` | `0.1,5` | joins per second per address, and the burst |
 | `MIST_RATE` | `40,200` | messages per second per tab, and the burst |
 | `MIST_QUEUE_BYTES` | 16 MB | how much the queue may hold while the core is away |
+| `MIST_EPOCH` | 0 | letters and digits; a new value makes every device start clean (after someone had taken over the edge) |
 | `MIST_FRAME_ANCESTORS` | none: no frames | who may frame the pages of a session made from a `--framed` invite |
 | `MIST_GATE_ISSUER`, `MIST_GATE_AUD`, `MIST_GATE_HEADER` | off | turn the gate check on; the core then needs `mist link ... --gate-keys <the gate's key URL>` |
 

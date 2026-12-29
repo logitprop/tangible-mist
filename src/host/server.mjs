@@ -11,8 +11,8 @@ import { config, agentToken } from './config.mjs';
 import { vapidKeys } from './webpush.mjs';
 import { coreKey } from './edge-link.mjs';
 import {
-  FRAMEWORK_FILES, SERVICE_WORKER, script, WATCH_SCRIPTS, page as webPage, shellBody, shellHead, joinPage, appOf, sendManifest, sendIcon,
-  sessionCookie, cookie, send, redirect, pathParts, text, json,
+  FRAMEWORK_FILES, script, worker, wantsWorker, WATCH_SCRIPTS, page as webPage, shellBody, shellHead, joinPage, appOf, sendManifest, sendIcon,
+  sessionCookie, cookie, send, redirect, pathParts, text, json, signedOut, signedIn as answerSignedIn,
 } from '../shared/web.mjs';
 import { sendLib } from '../shared/libs.mjs';
 
@@ -54,6 +54,7 @@ export function startServer() {
     const url = new URL(req.url, 'http://x');
     const parts = pathParts(req.url);
 
+    if (wantsWorker(req)) return worker(res, { own: false, epoch: config.epoch });
     if (parts[0] === '_' && Object.hasOwn(FRAMEWORK_FILES, parts[1]) && parts.length === 2) return script(res, FRAMEWORK_FILES[parts[1]]);
     if (sendLib(req, res, parts)) return;
 
@@ -64,7 +65,7 @@ export function startServer() {
       // On a public host a stranger learns nothing, not even whether a wisp exists: every
       // answer below is the same for a wisp that doesn't exist and one they aren't in.
       if (parts[2] === 'sw.js' && parts.length === 3 && (wisp || config.strict)) {
-        return script(res, SERVICE_WORKER);
+        return worker(res, { own: false, epoch: config.epoch });
       }
       if (parts[2] === 'join' && parts[3] && parts.length === 4) return join_(req, res, wisp, parts[3]);
       if (!wisp && !config.strict) return page(res, 404, 'No such wisp', '<p>This wisp does not exist.</p>');
@@ -73,17 +74,18 @@ export function startServer() {
       // them (crossorigin=use-credentials) and keeps both behind the session.
       if (parts[2] === 'manifest.webmanifest' && parts.length === 3) {
         if (config.strict && !session) return notFound(res);
-        return sendManifest(res, wisp.id, wisp.meta.app);
+        return sendManifest(res, wisp.id, wisp.appearance());
       }
       if (parts[2] === 'icon.svg' && parts.length === 3) {
         if (config.strict && !session) return notFound(res);
         return sendIcon(res, wisp.id, wisp.meta.app);
       }
+      if (parts[2] === 'signed-in' && parts.length === 3) return answerSignedIn(req, res, session);
       if (parts.length === 2) {
-        if (!session) return page(res, 403, 'Not invited', '<p>Open the invite link you were given to join this wisp.</p>');
+        if (!session) return page(res, 403, 'Not invited', '<p>Open the invite link you were given to join this wisp.</p>', { headers: signedOut(req, false) });
         return page(res, 200, appOf(wisp.id, wisp.meta.app).name, shellBody(), {
-          bare: true, shell: true, head: shellHead(wisp.id, wisp.meta.app, { credentials: config.strict }),
-          headers: { 'set-cookie': signedIn(wisp, cookie(req)), ...(config.csp ? {} : { 'content-security-policy-report-only': WATCH_SCRIPTS }) },
+          bare: true, shell: true, head: shellHead(wisp.id, wisp.meta.app, { credentials: config.strict, session: session.hash, own: false, epoch: config.epoch }),
+          headers: { 'set-cookie': signedIn(wisp, cookie(req)), 'x-mist': 'page', ...(config.csp ? {} : { 'content-security-policy-report-only': WATCH_SCRIPTS }) },
         });
       }
     }
@@ -157,6 +159,10 @@ export function startServer() {
     if (p.length === 2 && m === 'PATCH') {
       const body = await json(req);
       if ('notify' in body) { wisp.meta.notify = body.notify; wisp.save('wisp'); }
+      if ('app' in body && 'share' in (body.app ?? {})) {
+        const kinds = body.app.share;
+        if (!Array.isArray(kinds) || kinds.length > 20 || !kinds.every((k) => /^[a-z]+\/(\*|[\w.+-]+)$/.test(k))) throw httpError(400, 'share: kinds of files such as application/pdf,image/*');
+      }
       if ('app' in body) { wisp.meta.app = { ...wisp.meta.app, ...body.app }; wisp.save('wisp'); wisp.link?.sendApp(); }
       if ('noticeTo' in body) {
         const names = body.noticeTo;
@@ -183,12 +189,12 @@ export function startServer() {
     const target = p[2];
     if (!target) throw httpError(404, 'unknown API path');
     if (p.length === 3 && m === 'DELETE') { wisp.forget(target); return send(res, 200, { forgotten: target }); }
-    const kind = target === 'backbone' ? 'backbone' : 'endpoint';
+    const kind = target === 'backbone' ? 'backbone' : target === 'stand-in' ? 'standin' : 'endpoint';
     if (p[3] === 'modules' && p[4]) {
-      if (m === 'PUT') return send(res, 200, wisp.push(target, p[4], await text(req)));
+      if (m === 'PUT') return send(res, 200, wisp.push(target, p[4], await text(req), 'agent', { days: url.searchParams.get('days') }));
       if (m === 'DELETE') { wisp.remove(target, p[4]); return send(res, 200, { removed: p[4] }); }
       if (m === 'GET') {
-        const version = Number(url.searchParams.get('version') ?? wisp.meta.next[kind][p[4]]);
+        const version = Number(url.searchParams.get('version') ?? wisp.meta.next[kind]?.[p[4]]);
         if (!wisp.versions(kind, p[4]).includes(version)) throw httpError(404, `no ${kind} module ${p[4]}@${version}`);
         res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'x-versions': wisp.versions(kind, p[4]).join(',') });
         return res.end(wisp.readCode(kind, p[4], version));

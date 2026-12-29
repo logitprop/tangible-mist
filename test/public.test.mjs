@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import WebSocket from 'ws';
 
-const port = 6500 + Math.floor(Math.random() * 200);
+const port = 15300 + Math.floor(Math.random() * 200); // (fetch refuses some lower ports)
 const apiPort = port + 300;
 const origin = `http://127.0.0.1:${port}`;
 const stateDir = mkdtempSync(join(tmpdir(), 'mist-public-'));

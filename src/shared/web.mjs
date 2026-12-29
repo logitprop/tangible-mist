@@ -1,12 +1,14 @@
 // What the host and the edge both answer browsers with: the fixed files, plain pages, a
 // wisp's app manifest and icon, and the small HTTP helpers around them.
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 
 export const FRAMEWORK_FILES = {
   'boot.js': new URL('../client/boot.js', import.meta.url),
   'errors.mjs': new URL('../shared/errors.mjs', import.meta.url),
+  'standin.mjs': new URL('../client/standin.mjs', import.meta.url),
 };
-export const SERVICE_WORKER = new URL('../client/sw.js', import.meta.url);
+const SERVICE_WORKER = new URL('../client/sw.js', import.meta.url);
 
 // The policy of a wisp page on the open internet. Agent code is the point, so eval and
 // blob modules are allowed; everything is same-origin, and nothing may frame the page.
@@ -31,6 +33,24 @@ export function script(res, file) {
   res.end(readFileSync(file));
 }
 
+// The fixed service worker, told where it runs. It answers every request a browser makes for a
+// worker's file (they are marked), whatever the path: one that a captured edge once registered
+// under a name of its own is replaced by this at the next check, where a 404 would leave it for
+// good. The browser asks again whether the file may have its scope, so all are allowed.
+//   own: this origin serves this one wisp only, so all that lies in it is the wisp's.
+export function worker(res, { own, epoch }) {
+  res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache', 'service-worker-allowed': '/' });
+  res.end(`self.MIST = ${JSON.stringify({ own, epoch })};\n${readFileSync(SERVICE_WORKER, 'utf8')}`);
+}
+
+export const wantsWorker = (req) => req.method === 'GET' && req.headers['service-worker'] === 'script';
+
+// The number a clean start for all devices is counted with (docs/stand-in.md).
+export function epochOf(text = '0') {
+  if (!/^\w{1,32}$/.test(text)) throw new Error('MIST_EPOCH: letters and digits only');
+  return text;
+}
+
 // The wisp page gets the full policy; every other page needs no script at all.
 export function page(res, status, title, body, { bare = false, head = '', shell = false, csp = null, frameAncestors = "'none'", headers = {} } = {}) {
   const policy = shell
@@ -48,10 +68,34 @@ export function shellBody() {
   return '<script type="module" src="/_/boot.js"></script>';
 }
 
-export function shellHead(id, app, { credentials = false } = {}) {
+// signin: names the sign-in without giving it away, so that a copy on the device is never
+// shown to the next one. own, epoch: as in worker().
+export function shellHead(id, app, { credentials = false, session, own, epoch }) {
   const base = `/w/${encodeURIComponent(id)}/`;
   return `<link rel="manifest" href="${base}manifest.webmanifest"${credentials ? ' crossorigin="use-credentials"' : ''}><link rel="icon" href="${base}icon.svg">`
-    + `<meta name="theme-color" content="${esc(appOf(id, app).color)}">`;
+    + `<meta name="theme-color" content="${esc(appOf(id, app).color)}">`
+    + `<meta name="mist-signin" content="${createHash('sha256').update(`signin ${session}`).digest('hex').slice(0, 32)}">`
+    + `<meta name="mist-epoch" content="${esc(epoch)}">${own ? '<meta name="mist-origin" content="own">' : ''}`;
+}
+
+// The clear word that makes a device delete what it keeps of a wisp (docs/stand-in.md): only the
+// server itself says this, never a proxy, an outage or an emergency switch in between. Whoever
+// asked does the deleting: the service worker or the page. Where a person opens the page and no
+// service worker is asking for them, the browser is told to, if the origin is the wisp's own.
+// Only then: a foreign site that embeds this address gets the same refusal, since the cookie
+// does not come along, and must not be able to empty the person's device with it.
+export function signedOut(req, own) {
+  const opened = req.headers['sec-fetch-mode'] === 'navigate' && req.headers['sec-fetch-dest'] === 'document';
+  return { 'x-mist': 'signed-out', ...(own && opened ? { 'clear-site-data': '"storage"' } : {}) };
+}
+
+// For a page whose socket is refused: is it still signed in? Tells a person's own browser about
+// its own cookie, and other sites nothing.
+export function signedIn(req, res, session) {
+  const from = req.headers['sec-fetch-site'];
+  if (from && from !== 'same-origin') { res.writeHead(404); return res.end(); }
+  res.writeHead(session ? 204 : 403, { 'cache-control': 'no-store', ...(session ? {} : { 'x-mist': 'signed-out' }) });
+  res.end();
 }
 
 export function joinPage(id, identity) {
@@ -80,6 +124,16 @@ export function manifest(id, app) {
     display: 'standalone',
     theme_color: a.color,
     background_color: a.background ?? '#ffffff',
+    // Android offers an installed app in its share sheet for these kinds of files, and sends a
+    // form there that the service worker takes (src/client/sw.js). The server answers it 404.
+    ...(a.share?.length ? {
+      share_target: {
+        action: `${base}share`,
+        method: 'POST',
+        enctype: 'multipart/form-data',
+        params: { title: 'title', text: 'text', url: 'url', files: [{ name: 'files', accept: a.share }] },
+      },
+    } : {}),
     icons: [{ src: `${base}icon.svg`, sizes: 'any', type: 'image/svg+xml', purpose: 'any' }],
   };
 }

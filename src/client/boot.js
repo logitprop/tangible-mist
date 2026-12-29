@@ -3,7 +3,11 @@
 // straight to the host, and runs the agent's eval. It owns no application state and no
 // DOM of the modules': they decide what they keep, where they draw, and what a swap does
 // to it.
+//
+// Messages and code may pass through a stand-in on their way (standin.mjs, docs/stand-in.md);
+// its replacement, errors, eval and heartbeats never do.
 import { createErrorReporter, describeError } from '/_/errors.mjs';
+import { createStandIn } from '/_/standin.mjs';
 
 const wisp = decodeURIComponent(location.pathname.split('/')[2]);
 const endpointKey = `mist:endpoint:${wisp}`;
@@ -21,6 +25,10 @@ let welcomed = false;
 let retryMs = 500;
 let loadQueue = Promise.resolve();
 let pageGoing = false;
+let over = false; // signed out: this page stays closed
+let away = false; // connected to an edge whose core is away
+let hostModules = []; // what the host wants this tab to run
+const said = (name) => document.querySelector(`meta[name="mist-${name}"]`)?.content ?? null;
 const closing = () => pageGoing || document.visibilityState === 'hidden';
 // The browser had the code but could not fetch it (Chromium, Firefox and WebKit wordings),
 // as opposed to a module that is broken or throws while it loads.
@@ -32,10 +40,11 @@ const pushScope = `/w/${encodeURIComponent(wisp)}/`;
 const pushSupported = 'serviceWorker' in navigator && 'PushManager' in window && typeof Notification !== 'undefined';
 let pushKey = null;
 let pushReg = null;
-if (pushSupported) {
-  navigator.serviceWorker.register(`${pushScope}sw.js`, { scope: pushScope })
-    .then((reg) => { pushReg = reg; })
-    .catch((err) => reportError(err, { phase: 'push' }));
+// With a stand-in it also opens the page without a network (?keep), so it is there without push.
+async function registerWorker() {
+  const reg = await navigator.serviceWorker.register(`${pushScope}sw.js${standIn.keeps ? '?keep' : ''}`, { scope: pushScope, updateViaCache: 'none' });
+  if (pushSupported) pushReg = reg;
+  return reg;
 }
 const keyBytes = (b64) => Uint8Array.from(atob(b64.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
 const push = {
@@ -49,7 +58,7 @@ const push = {
   async enable() {
     if (!pushSupported) throw new Error('push is not available here (on an iPhone: add the wisp to the Home Screen and open it from there)');
     if (!pushKey) throw new Error('push is not set up on this host');
-    const reg = pushReg ?? (pushReg = await navigator.serviceWorker.register(`${pushScope}sw.js`, { scope: pushScope }));
+    const reg = pushReg ?? await registerWorker();
     const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(pushKey) });
     send({ t: 'push.subscribe', subscription: sub.toJSON() });
     return 'on';
@@ -66,6 +75,39 @@ const push = {
 
 const chrome = makeChrome();
 const report = createErrorReporter((e) => send({ t: 'error', ...e }));
+
+const standIn = createStandIn({
+  wisp,
+  signin: said('signin'),
+  epoch: said('epoch') ?? '0',
+  own: said('origin') === 'own',
+  report: (err, extra) => reportError(err, extra),
+  load: importCode,
+  run: (list) => enqueue(() => apply(list, { copy: true })),
+  deliver,
+  send,
+  sendNow: (msg) => { if (ws?.readyState === WebSocket.OPEN && (welcomed || away)) ws.send(JSON.stringify(msg)); },
+  endpoint: { get id() { return endpoint; }, get identity() { return who(); }, get caps() { return caps(); } },
+  push,
+  onShare,
+  offerShares,
+  show: (text) => chrome.copy(text),
+  note: (text) => chrome.failure('', text),
+  goodbye: (text) => { document.body.replaceChildren(); chrome.goodbye(text); },
+  stop() {
+    over = true;
+    ws?.close();
+    for (const name of [...modules.keys()]) remove(name);
+  },
+  keepsChanged() { if ('serviceWorker' in navigator) registerWorker().catch((err) => reportError(err, { phase: 'service worker' })); },
+  async unregister() {
+    const reg = await navigator.serviceWorker?.getRegistration(pushScope);
+    if (pushSupported) await (await reg?.pushManager.getSubscription())?.unsubscribe().catch(() => {});
+    await reg?.unregister();
+  },
+});
+const who = () => identity ?? standIn.identity;
+if (pushSupported || ('serviceWorker' in navigator && standIn.keeps)) registerWorker().catch((err) => reportError(err, { phase: 'push' }));
 
 function reportError(err, extra = {}) {
   const info = describeError(err);
@@ -95,28 +137,113 @@ function send(msg) {
   else if (outbox.length < 500) outbox.push(msg);
 }
 
+// What another app shared through the system's share sheet: laid down by the service worker, and
+// given to every module that asks for it until one says done(), also after a reload, for a day.
+const shareHandlers = new Set();
+function onShare(inst, fn) {
+  const h = { fn, inst, had: new Set() };
+  shareHandlers.add(h);
+  const off = () => shareHandlers.delete(h);
+  inst.cleanups.push(off);
+  offerShares();
+  return off;
+}
+async function offerShares() {
+  let all;
+  try { all = await standIn.shares(); } catch (err) { reportError(err, { phase: 'share' }); return; }
+  for (const { id, at, title, text, url, files: kept } of all) {
+    const files = kept.map((f) => new File([f.bytes], f.name, { type: f.type }));
+    for (const h of [...shareHandlers]) {
+      if (h.had.has(id)) continue;
+      h.had.add(id);
+      try { await h.fn({ id, at, title, text, url, files, done: () => standIn.shareDone(id) }); } catch (err) { reportError(err, { module: h.inst.name, version: h.inst.version, phase: 'share' }); }
+    }
+  }
+}
+
+// To the board's modules, from the backbone or from the stand-in.
+function deliver(data, to) {
+  for (const h of [...handlers]) {
+    if (to && to !== h.inst.name) continue;
+    try { h.fn(data); } catch (err) { reportError(err, { module: h.inst.name, version: h.inst.version, phase: 'message' }); }
+  }
+}
+
 function connect() {
+  if (over) return;
+  let opened = false;
   const url = new URL(`/w/${encodeURIComponent(wisp)}/ws`, location.href);
   url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
   chrome.status('connecting');
   ws = new WebSocket(url);
-  ws.onopen = () => ws.send(JSON.stringify({ t: 'hello', endpoint, caps: caps(), hidden: document.hidden }));
+  ws.onopen = () => {
+    opened = true;
+    ws.send(JSON.stringify({ t: 'hello', endpoint, caps: caps(), hidden: document.hidden, ...(standIn.active ? { running: running() } : {}) }));
+  };
   ws.onmessage = (ev) => {
     let msg;
     try { msg = JSON.parse(ev.data); } catch (err) { reportError(err, { phase: 'framework' }); return; }
     handle(msg);
   };
   ws.onclose = (ev) => {
+    away = false;
+    if (over) return;
     chrome.status('disconnected', ev.reason);
-    if (ev.code === 4403) return;
+    standIn.connection('no');
+    if (ev.code === 4403) { standIn.signedOut(); return; }
+    if (!opened && standIn.keeps) askSignedIn();
     setTimeout(connect, retryMs);
     retryMs = Math.min(retryMs * 2, 10000);
   };
 }
 
+// A refused socket and no network look the same to a page. Before it deletes what is here, it
+// has the server say so, with a header that no proxy or outage in between would send.
+let asked = 0;
+async function askSignedIn() {
+  if (Date.now() - asked < 10000) return;
+  asked = Date.now();
+  try {
+    const res = await fetch(`${pushScope}signed-in`, { cache: 'no-store' });
+    if (res.headers.get('x-mist') === 'signed-out') await standIn.signedOut();
+  } catch {}
+}
+
+// What this tab runs already, from the copy: a new tab then keeps it, instead of being told to
+// run nothing until the backbone has got to it.
+function running() {
+  return [...modules.values()].map((m) => ({ name: m.name, version: m.version, sha: standIn.named(m.name) })).filter((m) => m.sha);
+}
+
+// list: all that the host wants this tab to run.
+function hostWants(list, change, { again = false, after = () => {} } = {}) {
+  hostModules = list;
+  if (standIn.active) standIn.fromHost(list, () => enqueue(() => apply(list, { again }))).then(() => enqueue(after), (err) => reportError(err, { phase: 'framework' }));
+  else enqueue(async () => { await change(); await after(); });
+}
+
+const broken = new Map(); // module -> the version that did not load
+
+// again: also what did not load the last time.
+async function apply(list, { copy = false, again = false } = {}) {
+  for (const name of [...modules.keys()]) {
+    if (!list.some((m) => m.name === name)) remove(name);
+  }
+  for (const m of list) {
+    const now = modules.get(m.name);
+    if (now?.copy && now.code === m.code) {
+      // It has been running since before the tab connected; only its number may be new.
+      if (!copy) {
+        Object.assign(now, { version: m.version, copy: false });
+        send({ t: 'module.status', name: m.name, version: m.version, ok: true });
+      }
+    } else if (now?.copy || (now?.version !== m.version && (again || broken.get(m.name) !== m.version))) await install(m.name, m.version, m.code, { copy });
+  }
+}
+
 function handle(msg) {
   switch (msg.t) {
-    case 'welcome':
+    case 'welcome': {
       endpoint = msg.endpoint;
       identity = msg.identity;
       pushKey = msg.push?.key ?? null;
@@ -124,38 +251,50 @@ function handle(msg) {
       // The host may have dropped or never stored this browser's subscription: say it again.
       pushReg?.pushManager.getSubscription().then((sub) => sub && send({ t: 'push.subscribe', subscription: sub.toJSON() })).catch(() => {});
       welcomed = true;
+      away = false;
       retryMs = 500;
       chrome.away(null);
       chrome.status('connected', `endpoint ${endpoint}`);
       for (const m of outbox.splice(0)) send(m);
-      enqueue(async () => {
-        const running = new Set(modules.values());
-        for (const name of [...modules.keys()]) {
-          if (!msg.modules.some((m) => m.name === name)) remove(name);
-        }
-        for (const m of msg.modules) {
-          if (modules.get(m.name)?.version !== m.version) await install(m.name, m.version, m.code);
-        }
+      standIn.told(msg.standin ?? null);
+      standIn.connection('yes', identity);
+      let before;
+      enqueue(() => { before = new Set(modules.values()); });
+      hostWants(msg.modules, () => apply(msg.modules, { again: true }), { again: true, after: async () => {
         // A module that ran through the gap missed what was sent meanwhile; it hears of the
         // reconnect. One installed just now loaded its state in mount.
         for (const h of [...connectHandlers]) {
-          if (!running.has(h.inst) || modules.get(h.inst.name) !== h.inst) continue;
+          if (!before.has(h.inst) || modules.get(h.inst.name) !== h.inst) continue;
           try { await h.fn(); } catch (err) { reportError(err, { module: h.inst.name, version: h.inst.version, phase: 'connect' }); }
         }
-      });
+      } });
       break;
-    case 'push': enqueue(() => install(msg.name, msg.version, msg.code)); break;
-    case 'remove': enqueue(() => remove(msg.name)); break;
+    }
+    case 'push': {
+      const { name, version, code } = msg;
+      const at = hostModules.findIndex((m) => m.name === name);
+      hostWants(at < 0 ? [...hostModules, { name, version, code }] : hostModules.with(at, { name, version, code }), () => install(name, version, code));
+      break;
+    }
+    case 'remove': hostWants(hostModules.filter((m) => m.name !== msg.name), () => remove(msg.name)); break;
     case 'msg':
-      for (const h of [...handlers]) {
-        if (msg.to && msg.to !== h.inst.name) continue;
-        try { h.fn(msg.data); } catch (err) { reportError(err, { module: h.inst.name, version: h.inst.version, phase: 'message' }); }
-      }
+      if (standIn.active) standIn.fromBackbone(msg.data, msg.to);
+      else deliver(msg.data, msg.to);
       break;
+    case 'standin': standIn.told(msg.standin ?? null); break;
+    case 'held': standIn.held(msg.id); break;
+    case 'took': standIn.taken(msg.id); break;
     case 'eval': runEval(msg); break;
     case 'reload': location.reload(); break;
     // Behind an edge whose core is away: what this tab sends is kept until it is back.
-    case 'away': chrome.away(String(msg.text ?? '')); chrome.status('away', 'waiting for the wisp to come back'); break;
+    case 'away':
+      away = true;
+      chrome.away(String(msg.text ?? ''));
+      chrome.status('away', 'waiting for the wisp to come back');
+      // A page opened just now has not been welcomed by anyone; the edge takes its messages.
+      if (!welcomed) for (const m of outbox.splice(0)) (m.t === 'msg' || m.t === 'error' ? ws.send(JSON.stringify(m)) : outbox.push(m));
+      standIn.connection('away');
+      break;
     default: reportError(new Error(`unknown message type ${msg.t}`), { phase: 'framework' });
   }
 }
@@ -165,25 +304,31 @@ function enqueue(fn) {
   return loadQueue;
 }
 
-async function install(name, version, code) {
-  loading = { module: name, version };
+async function importCode(name, version, code) {
   const load = () => {
     const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
     urlToModule.set(url, { module: name, version });
     return import(url);
   };
+  try {
+    return await load();
+  } catch (err) {
+    // A page that is being hidden or thrown away gets its fetches cancelled, a blob:
+    // module's too; that says nothing about the module. A visible page tries once more.
+    if (!fetchFailed(err) || closing()) throw err;
+    await new Promise((r) => setTimeout(r, 250));
+    return load();
+  }
+}
+
+// copy: from what the stand-in kept, not from the host.
+async function install(name, version, code, { copy = false } = {}) {
+  loading = { module: name, version };
   let mod;
   try {
-    try {
-      mod = await load();
-    } catch (err) {
-      // A page that is being hidden or thrown away gets its fetches cancelled, a blob:
-      // module's too; that says nothing about the module. A visible page tries once more.
-      if (!fetchFailed(err) || closing()) throw err;
-      await new Promise((r) => setTimeout(r, 250));
-      mod = await load();
-    }
+    mod = await importCode(name, version, code);
   } catch (err) {
+    broken.set(name, version);
     reportError(err, { module: name, version, phase: fetchFailed(err) && closing() ? 'import (page closing)' : 'import' });
     const prev = modules.get(name);
     send({ t: 'module.status', name, version, ok: false, phase: 'import', running: prev?.version ?? null });
@@ -192,7 +337,7 @@ async function install(name, version, code) {
   }
   const prev = modules.get(name);
   const handoff = prev ? teardown(prev, 'swap') : undefined;
-  const inst = { name, version, cleanups: [], main: null };
+  const inst = { name, version, code, copy, cleanups: [], main: null };
   modules.set(name, inst);
   chrome.empty(false);
   const mount = typeof mod.default === 'function' ? mod.default : mod.mount;
@@ -235,9 +380,9 @@ function makeCtx(inst, handoff, previous) {
   return {
     handoff,
     module: { name: inst.name, version: inst.version, previous },
-    endpoint: { id: endpoint, identity, caps: caps() },
+    endpoint: { get id() { return endpoint; }, get identity() { return who(); }, caps: caps() },
     push,
-    send: (data) => send({ t: 'msg', module: inst.name, data }),
+    send: (data) => (standIn.active ? standIn.fromBoard(data, inst.name) : send({ t: 'msg', module: inst.name, data })),
     on(fn) {
       const h = { fn, inst };
       handlers.add(h);
@@ -253,6 +398,7 @@ function makeCtx(inst, handoff, previous) {
       inst.cleanups.push(off);
       return off;
     },
+    onShare: (fn) => onShare(inst, fn),
     listen(target, type, fn, opts) {
       target.addEventListener(type, fn, opts);
       const off = () => target.removeEventListener(type, fn, opts);
@@ -265,7 +411,7 @@ function makeCtx(inst, handoff, previous) {
 
 async function runEval({ id, code }) {
   try {
-    const value = await new AsyncFunction('ctx', code)({ modules, endpoint, identity, document });
+    const value = await new AsyncFunction('ctx', code)({ modules, endpoint, identity: who(), document, standin: standIn.ctx });
     send({ t: 'eval.result', id, ok: true, value: toWire(value) });
   } catch (err) {
     const info = describeError(err);
@@ -328,22 +474,33 @@ function makeChrome() {
     .away{position:fixed;left:50%;bottom:12px;transform:translateX(-50%);max-width:min(32rem,calc(100vw - 32px));z-index:2147483647;
       font:14px/1.4 -apple-system,system-ui,sans-serif;color:#3c4043;background:#fff8e1;border:1px solid #f0d58c;
       padding:8px 12px;border-radius:8px;box-shadow:0 1px 4px rgba(0,0,0,.12);white-space:pre-wrap}
-    .away[hidden]{display:none}
+    .away[hidden],.copy[hidden],.goodbye[hidden]{display:none}
+    .copy{position:fixed;right:22px;bottom:5px;font:11px/1.4 -apple-system,system-ui,sans-serif;color:#5f6368;background:rgba(255,255,255,.85);
+      padding:0 5px;border-radius:4px;z-index:2147483647;pointer-events:none}
+    .away .copy{position:static;background:none;padding:0;margin-top:2px}
+    .goodbye{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;padding:2rem;z-index:2147483647;
+      font:18px/1.5 -apple-system,system-ui,sans-serif;color:#202124;background:#fff;text-align:center}
     .empty{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none;
       font:13px -apple-system,system-ui,sans-serif;color:#999}
     .failures{position:fixed;right:8px;bottom:24px;max-width:28rem;z-index:2147483647;display:flex;flex-direction:column;gap:4px}
     .failures div{font:12px/1.4 ui-monospace,monospace;color:#b3261e;background:#fff;border:1px dashed #b3261e;
       padding:5px 8px;border-radius:4px;white-space:pre-wrap;cursor:pointer}
-  </style><div class="empty">empty endpoint · waiting for code</div><div class="failures"></div><div class="away" hidden></div>
+  </style><div class="empty">empty endpoint · waiting for code</div><div class="failures"></div><div class="away" hidden><span></span></div><div class="copy" hidden></div>
+  <div class="goodbye" hidden></div>
   <div class="dot" title="connecting"></div>`;
   document.documentElement.append(host);
   const dot = shadow.querySelector('.dot');
   const empty = shadow.querySelector('.empty');
   const failures = shadow.querySelector('.failures');
   const awayNote = shadow.querySelector('.away');
+  const copyNote = shadow.querySelector('.copy');
+  const goodbye = shadow.querySelector('.goodbye');
   const shown = new Map();
   return {
-    away(text) { awayNote.textContent = text ?? ''; awayNote.hidden = !text; },
+    copy(text) { copyNote.textContent = text ?? ''; copyNote.hidden = !text; },
+    goodbye(text) { awayNote.hidden = true; empty.style.display = 'none'; goodbye.textContent = text; goodbye.hidden = false; },
+    // On a phone both would lie on top of each other.
+    away(text) { awayNote.firstChild.textContent = text ?? ''; awayNote.hidden = !text; (text ? awayNote : shadow).append(copyNote); },
     status(s, detail = '') { dot.className = `dot ${s}`; dot.title = detail ? `${s} · ${detail}` : s; },
     empty(on) { empty.style.display = on ? 'flex' : 'none'; },
     failure(name, text) {
@@ -392,5 +549,22 @@ if (window.top !== window) {
 
 // A page the browser prerendered (to open it faster, should the person go there) is not
 // someone's tab yet: it joins only once it is shown.
-if (document.prerendering) document.addEventListener('prerenderingchange', connect, { once: true });
-else connect();
+// Where the service worker leads after taking a share (sw.js).
+const how = new URLSearchParams(location.search).get('share');
+if (how) {
+  history.replaceState(history.state, '', pushScope);
+  const german = /^de\b/i.test(navigator.language);
+  const text = {
+    large: german ? 'Zu groß zum Teilen: höchstens 20 MB.' : 'Too large to share: 20 MB at most.',
+    failed: german ? 'Das Teilen hat nicht geklappt.' : 'Sharing did not work.',
+    empty: german ? 'Da war nichts zum Teilen dabei.' : 'There was nothing in what was shared.',
+  }[how];
+  if (text) chrome.failure('', text);
+}
+
+const begin = async () => {
+  try { await standIn.start(); } catch (err) { reportError(err, { phase: 'stand-in store' }); }
+  connect();
+};
+if (document.prerendering) document.addEventListener('prerenderingchange', begin, { once: true });
+else begin();

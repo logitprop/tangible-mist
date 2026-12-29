@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
-import { PUBLIC_CSP } from '../shared/web.mjs';
+import { PUBLIC_CSP, epochOf } from '../shared/web.mjs';
 
 const port = Number(process.env.MIST_PORT ?? 5281);
 // 'public' is for a host the open internet reaches: it turns on every hardening below.
@@ -25,6 +25,7 @@ export const config = {
   maxMessage: Number(process.env.MIST_MAX_MESSAGE ?? 8 * 1024 * 1024),
   rate: rate.length === 2 && rate.every((n) => n > 0) ? { perSecond: rate[0], burst: rate[1] } : null,
   csp: process.env.MIST_CSP ?? (strict ? PUBLIC_CSP : null),
+  epoch: epochOf(process.env.MIST_EPOCH),
   // Who may show a wisp in a frame: the wisp itself, and pages on this machine's loopback
   // (an agent harness's viewer, for one). Anything else could frame a joined wisp and
   // steer clicks into it.

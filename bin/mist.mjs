@@ -12,14 +12,20 @@ const USAGE = `mist — tangible mist: drive a live UI from an agent
   mist wisp <wisp> [--notify <sh>]             create a wisp; <sh> is run with each batch of events on stdin
   mist notify <wisp> <sh>|off                 change how the agent is woken
   mist delete <wisp>                          close a wisp and delete everything in it
-  mist app <wisp> [--name <n>] [--color <css>] [--icon <file.svg>]
-                                             how the wisp looks when installed as an app
+  mist app <wisp> [--name <n>] [--color <css>] [--icon <file.svg>] [--share <kinds>|off]
+                                             how the wisp looks when installed as an app; --share
+                                             application/pdf,image/* puts it into Android's share
+                                             sheet for these files (needs a stand-in)
   mist invite <wisp> [--name <n>] [--identity <json>] [--ttl <s|m|h|d>] [--framed]
                                              single-use join link (--framed: behind an edge, a
                                              session that may live in a frame, see docs/edge.md)
   mist ls <wisp>                              backbone and endpoints, with module versions and status
   mist push <wisp> <target> <module> [file]   install or hot-swap a module (code from file or stdin)
   mist rm <wisp> <target> <module>            unmount and remove a module
+  mist push <wisp> stand-in <module> [file] [--days <n>]
+                                             the module that answers on each device while the
+                                             backbone is away; its copy there goes after n days
+                                             without contact (30). docs/stand-in.md
   mist forget <wisp> <endpoint>              drop an offline endpoint the wisp still remembers
   mist sessions <wisp>                       who is signed in, on which devices
   mist revoke <wisp> <session|endpoint>      sign a device out for good
@@ -40,7 +46,8 @@ const USAGE = `mist — tangible mist: drive a live UI from an agent
   mist link <wisp> off                       serve the wisp's browsers through that edge, or stop
   mist notice <wisp> <name>[,<name>]|off     who is told by push when a new device signs in
 
-  <target> is "backbone", an endpoint id, or "all" (every endpoint the wisp knows).
+  <target> is "backbone", an endpoint id, "all" (every endpoint the wisp knows), or for
+  push, rm and code "stand-in".
   Environment: MIST_URL (default ${config.apiUrl}), MIST_STATE (default ${config.stateDir})`;
 
 const [cmd, ...rest] = process.argv.slice(2);
@@ -90,6 +97,7 @@ async function main() {
       if (flags.name) app.name = flags.name;
       if (flags.color) app.color = flags.color;
       if (flags.icon) app.icon = readFileSync(flags.icon, 'utf8');
+      if (flags.share) app.share = flags.share === 'off' ? [] : flags.share.split(',').map((k) => k.trim()).filter(Boolean);
       const r = await call('PATCH', `/api/wisps/${enc(need(0, 'wisp'))}`, { app });
       return print({ id: r.id, app: Object.keys(app) });
     }
@@ -107,7 +115,7 @@ async function main() {
     case 'ls': return printOverview(await call('GET', `/api/wisps/${enc(need(0, 'wisp'))}`));
     case 'push': {
       const code = args[3] && args[3] !== '-' ? readFileSync(args[3], 'utf8') : readFileSync(0, 'utf8');
-      return print(await call('PUT', `${base()}/modules/${enc(need(2, 'module'))}`, code));
+      return print(await call('PUT', `${base()}/modules/${enc(need(2, 'module'))}${flags.days ? `?days=${enc(flags.days)}` : ''}`, code));
     }
     case 'sessions': return print(await call('GET', `/api/wisps/${enc(need(0, 'wisp'))}/sessions`));
     case 'revoke': return print(await call('DELETE', `/api/wisps/${enc(need(0, 'wisp'))}/sessions/${enc(need(1, 'session or endpoint'))}`));
@@ -197,12 +205,14 @@ function printOverview(h) {
     : '(none)';
   console.log(`wisp ${h.id} · events up to #${h.lastEvent}, delivered to agent up to #${h.delivered} · notify: ${h.notify ?? 'off'}`);
   console.log(`backbone  ${h.backbone.running ? (h.backbone.responsive ? 'running' : 'UNRESPONSIVE') : 'NOT RUNNING'} · ${mods(h.backbone.modules)}`);
+  if (h.standin) console.log(`stand-in  ${h.standin.name}@${h.standin.version} · kept on devices for ${h.standin.days} days without contact`);
   for (const e of h.endpoints) {
     const rest = [e.hidden && 'hidden', e.frozen && 'frozen', e.asleep && 'asleep'].filter(Boolean).join(', ');
     const state = e.connected ? (e.responsive ? `connected${rest ? ` (${rest})` : ''}` : 'UNRESPONSIVE') : `offline since ${e.lastSeen ?? '?'}`;
     const who = e.identity ? ` ${JSON.stringify(e.identity)}` : '';
     const vp = e.caps?.viewport ? ` ${e.caps.viewport.w}x${e.caps.viewport.h}${e.caps.touch ? ' touch' : ''}` : '';
-    console.log(`${e.id}${who} ${state}${vp} · ${mods(e.modules)}`);
+    const standin = e.standin ? ` · stand-in ${e.standin.name}@${e.standin.version}${e.standin.ok ? '' : ` FAILED(${e.standin.phase})`}` : '';
+    console.log(`${e.id}${who} ${state}${vp} · ${mods(e.modules)}${standin}`);
   }
 }
 

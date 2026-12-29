@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import WebSocket from 'ws';
 
-const port = 5900 + Math.floor(Math.random() * 300);
+const port = 15600 + Math.floor(Math.random() * 300);
 const origin = `http://127.0.0.1:${port}`;
 const stateDir = mkdtempSync(join(tmpdir(), 'mist-push-'));
 const env = { ...process.env, MIST_STATE: stateDir, MIST_PORT: String(port), MIST_URL: origin, MIST_PUBLIC_URL: origin, MIST_PUSH_HOSTS: '127.0.0.1' };

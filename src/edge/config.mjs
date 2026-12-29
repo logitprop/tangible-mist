@@ -1,5 +1,5 @@
 // The edge's settings, all from the environment. One edge serves one wisp.
-import { PUBLIC_CSP } from '../shared/web.mjs';
+import { PUBLIC_CSP, epochOf } from '../shared/web.mjs';
 
 const env = process.env;
 const pair = (s) => {
@@ -35,4 +35,5 @@ export const edgeConfig = {
   queueBytes: Number(env.MIST_QUEUE_BYTES ?? 16 * 1024 * 1024),
   queueEntries: 20000,
   csp: env.MIST_CSP ?? PUBLIC_CSP,
+  epoch: epochOf(env.MIST_EPOCH),
 };

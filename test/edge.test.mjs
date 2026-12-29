@@ -14,7 +14,7 @@ import { loadOrCreateKey, publicKeyFrom, nonce, signAs, verifyAs } from '../src/
 import { verifyJwt } from '../src/edge/gate.mjs';
 import { deviceOf } from '../src/edge/edge.mjs';
 
-const ports = 7000 + Math.floor(Math.random() * 400) * 8;
+const ports = 7000 + Math.floor(Math.random() * 380) * 8;
 const core = { port: ports, dir: mkdtempSync(join(tmpdir(), 'mist-core-')) };
 const edge = { port: ports + 1, link: ports + 2, dir: mkdtempSync(join(tmpdir(), 'mist-edge-')) };
 const gated = { port: ports + 3, link: ports + 4, dir: mkdtempSync(join(tmpdir(), 'mist-gated-')) };

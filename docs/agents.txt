@@ -35,14 +35,18 @@ COMMANDS
   mist wisp <wisp> [--notify <sh>]               create a wisp
   mist notify <wisp> <sh>|off                   change the command that wakes you
   mist delete <wisp>                            close a wisp and delete everything in it
-  mist app <wisp> [--name <n>] [--color <css>] [--icon <file.svg>]
+  mist app <wisp> [--name <n>] [--color <css>] [--icon <file.svg>] [--share <kinds>|off]
                                                how the wisp looks installed as an app (each
-                                               wisp is its own app; a launch is a new tab)
+                                               wisp is its own app; a launch is a new tab);
+                                               --share: see SHARING FROM OTHER APPS
   mist invite <wisp> [--name <n>] [--identity <json>] [--ttl 7d]
                                                a single-use join link for a person
   mist ls <wisp>                                overview
   mist push <wisp> <target> <module> [file]     install or swap a module (stdin if no file)
   mist rm <wisp> <target> <module>              remove a module
+  mist push <wisp> stand-in <module> [file] [--days 30]
+                                               the module that answers on each device while the
+                                               backbone is away (see WHILE THE HOST IS AWAY)
   mist forget <wisp> <endpoint>                drop an offline endpoint (a closed tab) the
                                                wisp still remembers
   mist sessions <wisp>                         who is signed in, and on which devices
@@ -111,6 +115,7 @@ Endpoint ctx:
                              host back): what was sent meanwhile never arrived, so a
                              module that loads its state in mount asks again here
   listen(target, type, fn)   addEventListener, released on swap
+  onShare(fn)                what another app shared with the installed wisp (see below)
   cleanup(fn)
 
 Backbone ctx:
@@ -122,7 +127,8 @@ Backbone ctx:
                              acting twice would hurt. queuedAt (ms, like Date.now()) is there if
                              it had to wait: show that time, not the time it arrived. Its tab may
                              be gone by then (endpoint gone-...): reply to all, not to that one
-  onJoin(fn(e)), onLeave(fn(e))   e = {id, identity, caps, modules, isNew}
+  onJoin(fn(e)), onLeave(fn(e))   e = {id, identity, caps, modules, isNew}. With a stand-in, a new
+                             tab can come with modules it runs already
   send(endpointId, data, toModule?), broadcast(data, toModule?)
   push(endpointId, name, code)    install code in a tab, without you
   code(name, version)        an endpoint module's code, from disk
@@ -176,6 +182,64 @@ The framework keeps none. Decide per wisp where data lives:
 - with the backbone (in memory, or in files under ctx.dir), which survives tabs.
 Read anything with eval, e.g. mist eval <wisp> <ep> 'return store.raw()'. Eval needs the
 tab connected and responsive.
+
+
+
+WHILE THE HOST IS AWAY: A STAND-IN
+
+A wisp lives where its backbone runs. When that machine is off, open tabs get no answers and
+new ones stay empty, unless the wisp has a stand-in: one module of yours that runs on every
+device, between the board and the host, always, not only while the host is away. It sees what
+passes, decides what to keep, and answers when nobody else does. Whether the wisp opens from
+its device's copy always, only offline or never is up to it. docs/stand-in.md has all of it,
+examples/offline-chat/ a small chat to start from.
+
+  onOut(fn(data, from))      a board module (from.module) sends this to the backbone
+  onIn(fn(data, to))         the backbone sends this to the board
+  onCode(fn(modules))        all modules ({name, version, code}) the host wants this tab to run
+    A handler that returns false (or a promise of it) has dealt with it; anything else lets it
+    pass unchanged. If it throws or takes over 5 s it passes by, and you get the error (phase
+    "stand-in out", ...). Set handlers before the first await in mount.
+  toBackbone(data)           kept on the device until the backbone has it, over reloads and days.
+                             Resolves to its id, once it is written down. At most 4 MB each
+  waiting()                  what the backbone does not have yet: [{id, module, data, at}]
+  onTaken(fn(id))            it has that one now
+  toBoard(data, toModule?)   to the board, as if from the backbone
+  run(modules)               the tab runs exactly these; only code the host sent last is taken
+  here                       'yes', 'away' (an edge answers, its host is away) or 'no'; onHere(fn)
+  lastContact                when the backbone last was there (ms)
+  store                      get(key), set(key, value, {days}), delete(key), keys(): all promises
+  forget()                   delete everything here, also what waits to be sent
+  and handoff, module, endpoint, push, listen, cleanup as in any endpoint module
+
+- In the backbone, data sent with toBackbone has from.id, the same each time it is sent again.
+  The host drops what was taken before; after a crash one can still come twice: drop ids you
+  have. The time a person wrote something is what your stand-in puts into the data; it may be
+  days ago, and a device's clock can be wrong.
+- A new tab may run your board already, from the copy: onJoin gets it in e.modules (isNew is
+  true all the same). Push to it if you like; the same code is not mounted again.
+- The wrapper's corner says "copy, as of ..." while the backbone is away. Say it better on the
+  board if you can, not instead.
+- What lies on a device is readable by whoever can unlock it, and goes when it is signed out,
+  when someone else signs in there, or after --days without contact. In a frame nothing is kept
+  beyond the page. Keep no more than the wisp needs.
+- mist ls shows the stand-in, and for each tab the version it runs. To look inside: mist eval
+  <wisp> <endpoint> 'return ctx.standin.store.keys()'.
+
+
+
+SHARING FROM OTHER APPS
+
+mist app <wisp> --share application/pdf,image/* puts the installed wisp into Android's share
+sheet for such files (it needs a stand-in, and Chrome notices within about a day). What is
+shared stays on the device, for a day, until a module takes it:
+  ctx.onShare(fn(share))     in an endpoint module or the stand-in; share = {id, at, title,
+                             text, url, files (File objects), done()}. Given again after a
+                             reload until done() is called
+It is a draft, never a message: any website can send such a form. Show it and ask before you
+send it on. The kind of a file is only claimed: check its bytes in the backbone. A file is
+bigger than one message may be (8 MB): send it in pieces, and call done() once the backbone
+has all of them. iPhones offer no web apps in their share sheet.
 
 
 EVENTS

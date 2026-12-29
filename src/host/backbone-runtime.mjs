@@ -68,7 +68,7 @@ function call(kind, ...args) {
 // last module was taken away, until there is one again.
 async function takeHeld(msg) {
   if (failed.size || emptied) return post({ t: 'took', ack: msg.ack, refused: true });
-  if (handlers.message.size === 0) post({ t: 'forward', from: msg.from, data: msg.data });
+  if (handlers.message.size === 0) post({ t: 'forward', ack: msg.ack, from: msg.from, data: msg.data });
   const running = call('message', msg.data, msg.from);
   let slow = false;
   if (running.length) {

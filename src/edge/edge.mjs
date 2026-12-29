@@ -14,8 +14,8 @@ import { createGate } from './gate.mjs';
 import { loadOrCreateKey, publicKeyFrom, nonce, validNonce, signAs, verifyAs } from '../shared/link-auth.mjs';
 import { capError, bucket } from '../shared/limits.mjs';
 import {
-  FRAMEWORK_FILES, SERVICE_WORKER, script, page as webPage, shellBody, shellHead, joinPage, appOf, sendManifest, sendIcon,
-  sessionCookie, cookie, pathParts, framedBy,
+  FRAMEWORK_FILES, script, worker, wantsWorker, page as webPage, shellBody, shellHead, joinPage, appOf, sendManifest, sendIcon,
+  sessionCookie, cookie, pathParts, framedBy, signedOut, signedIn as answerSignedIn,
 } from '../shared/web.mjs';
 import { sendLib } from '../shared/libs.mjs';
 
@@ -23,7 +23,7 @@ const AUTH_WAIT_MS = 10000;
 const HELLO_WAIT_MS = 10000;
 const LINK_SILENT_MS = 45000;
 const PRE_AUTH_MAX = 2048;
-const FROM_TABS = new Set(['hb', 'visibility', 'frozen', 'push.subscribe', 'push.unsubscribe', 'error', 'module.status', 'msg', 'eval.result']);
+const FROM_TABS = new Set(['hb', 'visibility', 'frozen', 'push.subscribe', 'push.unsubscribe', 'error', 'module.status', 'standin.status', 'waiting', 'msg', 'eval.result']);
 // Worth keeping while the core is away; heartbeats and eval answers are not. A message (msg)
 // goes through the queue always, so that it is confirmed before it is forgotten.
 const KEPT = new Set(['msg', 'error', 'push.subscribe', 'push.unsubscribe']);
@@ -93,6 +93,8 @@ export function startEdge() {
   // Before the session check, only the join flow and the fixed files answer. Everything
   // else is a 404 that does no further work.
   function route(req, res) {
+    // Before the gate, too: a foreign worker must go even where nobody is signed in any more.
+    if (wantsWorker(req)) return worker(res, { own: true, epoch: cfg.epoch });
     const claims = gated(req);
     if (claims === false) return page(res, gate.ready ? 403 : 503, 'Not allowed', '<p>Sign in through the front door first.</p>');
     const parts = pathParts(req.url);
@@ -100,19 +102,20 @@ export function startEdge() {
     if (get && parts[0] === '_' && parts.length === 2 && Object.hasOwn(FRAMEWORK_FILES, parts[1])) return script(res, FRAMEWORK_FILES[parts[1]]);
     if (sendLib(req, res, parts)) return;
     if (parts[0] !== 'w' || parts[1] !== cfg.wisp) return notFound(res);
-    if (get && parts[2] === 'sw.js' && parts.length === 3) return script(res, SERVICE_WORKER);
+    if (get && parts[2] === 'sw.js' && parts.length === 3) return worker(res, { own: true, epoch: cfg.epoch });
     if (parts[2] === 'join' && parts.length === 4) return join_(req, res, parts[3], claims);
     if (!get) return notFound(res);
     const session = store.session(cookie(req), claims);
     if (parts.length === 2) {
       if (!new URL(req.url, 'http://x').pathname.endsWith('/')) return notFound(res);
-      if (!session) return page(res, 403, 'Not invited', '<p>Open the invite link you were given to join.</p>');
+      if (!session) return page(res, 403, 'Not invited', '<p>Open the invite link you were given to join.</p>', { headers: signedOut(req, true) });
       used(session);
       return page(res, 200, appOf(cfg.wisp, store.app).name, shellBody(), {
-        bare: true, shell: true, head: shellHead(cfg.wisp, store.app, { credentials: true }), framed: session.framed,
-        headers: { 'set-cookie': signedIn(cookie(req), session.framed) },
+        bare: true, shell: true, head: shellHead(cfg.wisp, store.app, { credentials: true, session: session.hash, own: true, epoch: cfg.epoch }), framed: session.framed,
+        headers: { 'set-cookie': signedIn(cookie(req), session.framed), 'x-mist': 'page' },
       });
     }
+    if (parts[2] === 'signed-in' && parts.length === 3) return answerSignedIn(req, res, session);
     if (!session || parts.length !== 3) return notFound(res);
     if (parts[2] === 'manifest.webmanifest') return sendManifest(res, cfg.wisp, store.app);
     if (parts[2] === 'icon.svg') return sendIcon(res, cfg.wisp, store.app);
@@ -203,7 +206,7 @@ export function startEdge() {
       if (!tab.hello) {
         if (m.t !== 'hello') return;
         clearTimeout(helloTimer);
-        tab.hello = { t: 'hello', endpoint: typeof m.endpoint === 'string' ? m.endpoint.slice(0, 64) : null, caps: m.caps ?? {}, hidden: Boolean(m.hidden) };
+        tab.hello = { t: 'hello', endpoint: typeof m.endpoint === 'string' ? m.endpoint.slice(0, 64) : null, caps: m.caps ?? {}, hidden: Boolean(m.hidden), ...(Array.isArray(m.running) ? { running: m.running.slice(0, 50) } : {}) };
         tabs.set(tab.id, tab);
         used(session);
         if (link) open(tab);
@@ -213,7 +216,12 @@ export function startEdge() {
       if (!FROM_TABS.has(m.t)) return;
       if (m.t === 'visibility') tab.hello.hidden = Boolean(m.hidden);
       const out = m.t === 'error' ? JSON.stringify({ ...capError(m), source: 'endpoint', t: 'error' }) : String(raw);
-      if (m.t === 'msg' || (!link && KEPT.has(m.t))) held.add('frame', { session: session.hash, endpoint: tab.hello.endpoint, raw: out }, { tab: tab.id });
+      if (m.t === 'msg' || (!link && KEPT.has(m.t))) {
+        // A message with an id is one its tab keeps until the backbone has it. That the edge has
+        // it on its disk spares sending it again with every new connection.
+        const kept = held.add('frame', { session: session.hash, endpoint: tab.hello.endpoint, raw: out }, { tab: tab.id });
+        if (kept && m.t === 'msg' && typeof m.id === 'string') ws.send(JSON.stringify({ t: 'held', id: m.id }));
+      }
       else if (link && tab.opened) link.send(JSON.stringify({ t: 'frame', tab: tab.id, raw: out }));
     });
     ws.on('pong', () => {

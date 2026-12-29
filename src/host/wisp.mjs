@@ -10,6 +10,7 @@ import { describeError } from '../shared/errors.mjs';
 import { capError, capOutside } from '../shared/limits.mjs';
 import { send as sendPush } from './webpush.mjs';
 import { config } from './config.mjs';
+import { Taken, isTabId } from './taken.mjs';
 import { EdgeLink, checkEdgeConfig } from './edge-link.mjs';
 
 // A silent backbone is noted soon, but wakes the agent only once it has been silent for long.
@@ -42,12 +43,13 @@ export class Wisp {
     this.id = id;
     this.webpush = push;
     this.dir = join(root, id);
-    for (const d of ['endpoints', 'code/endpoint', 'code/backbone', 'data']) mkdirSync(join(this.dir, d), { recursive: true });
+    for (const d of ['endpoints', 'code/endpoint', 'code/backbone', 'code/standin', 'data']) mkdirSync(join(this.dir, d), { recursive: true });
     this.meta = readJson(join(this.dir, 'wisp.json'));
     this.invites = readJson(join(this.dir, 'invites.json')) ?? {};
     this.sessions = readJson(join(this.dir, 'sessions.json')) ?? {};
     this.backbone = readJson(join(this.dir, 'backbone.json')) ?? { modules: [], status: {} };
     this.subscriptions = readJson(join(this.dir, 'push.json')) ?? [];
+    this.taken = new Taken(this);
     this.endpoints = new Map();
     for (const f of readdirSync(join(this.dir, 'endpoints'))) {
       if (!f.endsWith('.json')) continue;
@@ -200,6 +202,7 @@ export class Wisp {
       },
     });
     this.worker = w;
+    this.taken.given.clear();
     this.link?.inbox.backboneUp();
     this.backboneQuiet = 0; // ms without a heartbeat while the host itself was running
     this.backboneSilent = false;
@@ -245,9 +248,14 @@ export class Wisp {
         break;
       // It may have been the broken one that everything waited for.
       case 'removed': if (this.backbone.modules.length) this.link?.inbox.backboneUp(); break;
-      case 'took': this.link?.inbox.took(m); break;
+      case 'took':
+        if (m.ack.startsWith('tab:')) this.taken.took(m);
+        else this.link?.inbox.took(m);
+        break;
       case 'forward':
-        if (!this.undelivered(m.from, m.data, 'the backbone has no handler for messages', { asEvent: true })) this.link?.inbox.notKept(m.from.id);
+        if (this.undelivered(m.from, m.data, 'the backbone has no handler for messages', { asEvent: true })) break;
+        if (m.ack?.startsWith('tab:')) this.taken.given.delete(m.ack);
+        else this.link?.inbox.notKept(m.ack);
         break;
       case 'forward-join': this.log('endpoint.new', { endpoint: m.endpoint.id, identity: m.endpoint.identity, caps: m.endpoint.caps }); break;
       case 'notify': this.log('notify', { title: m.title, data: m.data, module: m.module }); break;
@@ -431,6 +439,7 @@ export class Wisp {
     ep.lastBeat = Date.now();
     ep.silent = false;
     ep.lastSeen = new Date().toISOString();
+    if (isNew) ep.modules = this.runningAlready(hello.running);
     this.save(null, ep);
     sendTo(ep, {
       t: 'welcome',
@@ -438,6 +447,7 @@ export class Wisp {
       identity: ep.identity,
       push: this.webpush ? { key: this.webpush.vapid.publicKey } : null,
       modules: ep.modules.map((m) => ({ ...m, code: this.readCode('endpoint', m.name, m.version) })),
+      standin: this.standIn(),
     });
     // A join is the backbone's to report, like a message: the host's own record never wakes
     // anyone. Only a join nobody can handle, because the backbone is down, comes straight.
@@ -447,6 +457,33 @@ export class Wisp {
       this.log('endpoint.new', { endpoint: ep.id, identity: ep.identity, caps: ep.caps, detail: 'backbone not running' });
     }
     return ep;
+  }
+
+  // A new tab may run modules already, from the copy a stand-in kept: they are its modules then,
+  // as if they had been pushed to it, and the backbone's onJoin finds them in e.modules. Only
+  // code that lies here under that number; the hash shows the tab has it, and asks for none.
+  runningAlready(list) {
+    const known = [];
+    for (const m of Array.isArray(list) ? list.slice(0, 50) : []) {
+      if (!NAME_RE.test(m?.name ?? '') || !Number.isSafeInteger(m.version) || known.some((k) => k.name === m.name)) continue;
+      let code;
+      try { code = this.readCode('endpoint', m.name, m.version); } catch { continue; }
+      if (hash(code) === m.sha) known.push({ name: m.name, version: m.version });
+    }
+    return known;
+  }
+
+  // How the wisp looks as an app, for its pages here and for its edge. Sharing needs a stand-in:
+  // without one no service worker takes the form, and nothing may be laid down on a device.
+  appearance() {
+    const { share, ...app } = this.meta.app ?? {};
+    return { ...app, ...(share?.length && this.meta.standin ? { share } : {}) };
+  }
+
+  // What every tab is told with its welcome: the one stand-in this wisp has, or none.
+  standIn() {
+    const at = this.meta.standin;
+    return at ? { ...at, code: this.readCode('standin', at.name, at.version) } : null;
   }
 
   // A message no backbone code took. On a private network it is an event, with its data. What
@@ -491,12 +528,12 @@ export class Wisp {
     const live = sock && [...this.endpoints.values()].find((ep) => ep.socket === sock);
     if (live) {
       this.heard(live);
-      return { ep: live };
+      return { ep: live, session: live.session };
     }
     const s = /^[0-9a-f]{64}$/.test(session ?? '') && Object.hasOwn(this.sessions, session) ? this.sessions[session] : null;
     if (!s) return null;
     const known = this.endpoints.get(endpoint);
-    return { ep: known?.session === session ? known : { id: `gone-${tab}`, identity: s.identity } };
+    return { ep: known?.session === session ? known : { id: `gone-${tab}`, identity: s.identity }, session };
   }
 
   fromEndpoint(ep, m, queuedAt) {
@@ -509,8 +546,16 @@ export class Wisp {
       case 'error': this.log('error', { ...capError(m), source: 'endpoint', endpoint: ep.id, identity: ep.identity, ...this.untrusted }); break;
       case 'outside': this.outsideCode(ep, capOutside(m)); break;
       case 'module.status': ep.status[m.name] = statusOf(m); this.save(null, ep); break;
+      case 'standin.status': ep.standin = { name: String(m.name).slice(0, 64), ...statusOf(m) }; this.save(null, ep); break;
+      case 'waiting':
+        for (const id of Array.isArray(m.ids) ? m.ids.slice(0, 1000) : []) if (isTabId(id) && this.taken.has(ep.session, id)) this.taken.tell(ep.session, id);
+        break;
       case 'msg': {
         const from = { endpoint: ep.id, identity: ep.identity, module: m.module, ...(queuedAt ? { queuedAt } : {}) };
+        if (isTabId(m.id)) {
+          this.taken.receive(ep, m, (ack) => this.toBackbone({ t: 'msg', ack, from: { ...from, id: m.id }, data: m.data }));
+          break;
+        }
         if (!this.toBackbone({ t: 'msg', from, data: m.data })) {
           this.undelivered(from, m.data, 'backbone not running', { asEvent: true });
         }
@@ -540,19 +585,25 @@ export class Wisp {
   // ---- what the agent can do
 
   targetsOf(target) {
-    if (target === 'backbone') return null;
+    if (target === 'backbone' || target === 'stand-in') return null;
     if (target === 'all') return [...this.endpoints.values()];
     const ep = this.endpoints.get(target);
     if (!ep) throw httpError(404, `no endpoint ${target} in wisp ${this.id}`);
     return [ep];
   }
 
-  push(target, name, code, by = 'agent') {
+  push(target, name, code, by = 'agent', { days = null } = {}) {
     if (!NAME_RE.test(name)) throw httpError(400, `bad module name ${JSON.stringify(name)}`);
-    const kind = target === 'backbone' ? 'backbone' : 'endpoint';
+    const kind = target === 'backbone' ? 'backbone' : target === 'stand-in' ? 'standin' : 'endpoint';
     const eps = this.targetsOf(target);
-    const version = (this.meta.next[kind][name] ?? 0) + 1;
-    this.meta.next[kind][name] = version;
+    const at = this.meta.standin;
+    if (kind === 'standin' && at && at.name !== name) throw httpError(409, `wisp ${this.id} has the stand-in ${at.name}, and there is only one; remove that first, or push under its name`);
+    const keep = Number(days ?? at?.days ?? 30);
+    if (kind === 'standin' && !(keep >= 1 && keep <= 365)) throw httpError(400, 'days: 1 to 365');
+    const next = (this.meta.next[kind] ??= {});
+    const version = (next[name] ?? 0) + 1;
+    next[name] = version;
+    if (kind === 'standin') this.meta.standin = { name, version, days: keep };
     this.save('wisp');
     mkdirSync(join(this.dir, 'code', kind, name), { recursive: true });
     writeFileSync(join(this.dir, 'code', kind, name, `${version}.mjs`), code);
@@ -560,6 +611,8 @@ export class Wisp {
       upsert(this.backbone.modules, name, version);
       this.save('backbone');
       this.toBackbone({ t: 'load', name, version });
+    } else if (kind === 'standin') {
+      this.tellStandIn();
     } else {
       for (const ep of eps) {
         upsert(ep.modules, name, version);
@@ -569,7 +622,7 @@ export class Wisp {
       this.toBackbone({ t: 'endpoints', endpoints: this.endpointList() });
     }
     this.log('code.pushed', { target, name, version, by }, { wake: false });
-    return { target, name, version, endpoints: eps?.map((e) => ({ id: e.id, connected: Boolean(e.socket) })) };
+    return { target, name, version, ...(kind === 'standin' ? { days: keep } : {}), endpoints: eps?.map((e) => ({ id: e.id, connected: Boolean(e.socket) })) };
   }
 
   remove(target, name) {
@@ -578,6 +631,11 @@ export class Wisp {
       delete this.backbone.status[name];
       this.save('backbone');
       this.toBackbone({ t: 'remove', name });
+    } else if (target === 'stand-in') {
+      if (this.meta.standin?.name !== name) throw httpError(404, `wisp ${this.id} has no stand-in ${name}`);
+      delete this.meta.standin;
+      this.save('wisp');
+      this.tellStandIn();
     } else {
       for (const ep of this.targetsOf(target)) {
         ep.modules = ep.modules.filter((m) => m.name !== name);
@@ -588,6 +646,15 @@ export class Wisp {
       this.toBackbone({ t: 'endpoints', endpoints: this.endpointList() });
     }
     this.log('code.removed', { target, module: name }, { wake: false });
+  }
+
+  tellStandIn() {
+    const standin = this.standIn();
+    this.link?.sendApp();
+    for (const ep of this.endpoints.values()) {
+      if (!standin) delete ep.standin;
+      if (ep.socket) sendTo(ep, { t: 'standin', standin });
+    }
   }
 
   forget(id) {
@@ -616,6 +683,8 @@ export class Wisp {
     const id = randomBytes(8).toString('hex');
     if (target === 'backbone') {
       if (!this.worker) throw httpError(409, 'backbone is not running');
+    } else if (target === 'stand-in') {
+      throw httpError(400, 'the stand-in runs in the tabs: eval in one of them, where ctx.standin is its ctx');
     } else {
       const [ep] = this.targetsOf(target);
       if (!ep.socket) throw httpError(409, `endpoint ${ep.id} is not connected`);
@@ -640,6 +709,7 @@ export class Wisp {
 
   async restart(target) {
     if (target === 'backbone') return this.restartBackbone();
+    if (target === 'stand-in') throw httpError(400, 'the stand-in runs in the tabs: restart one of them');
     for (const ep of this.targetsOf(target)) if (ep.socket) sendTo(ep, { t: 'reload' });
   }
 
@@ -651,8 +721,9 @@ export class Wisp {
       endpoints: [...this.endpoints.values()].map((ep) => ({
         id: ep.id, identity: ep.identity, connected: Boolean(ep.socket), responsive: !ep.silent, hidden: Boolean(ep.hidden),
         frozen: Boolean(ep.frozen), asleep: Boolean(ep.asleep),
-        lastSeen: ep.lastSeen, caps: ep.caps, modules: withStatus(ep.modules, ep.status),
+        lastSeen: ep.lastSeen, caps: ep.caps, modules: withStatus(ep.modules, ep.status), ...(ep.standin ? { standin: ep.standin } : {}),
       })),
+      ...(this.meta.standin ? { standin: this.meta.standin } : {}),
       push: Object.entries(Object.groupBy(this.subscriptions, (x) => x.identity?.name ?? x.endpointId)).map(([who, list]) => ({ who, subscriptions: list.length })),
       lastEvent: this.nextEventId - 1,
       delivered: this.meta.delivered,

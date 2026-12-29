@@ -7,6 +7,7 @@
 import { join } from 'node:path';
 import { readJson, writeJson } from '../shared/files.mjs';
 import { unseal } from '../shared/seal.mjs';
+import { isTabId } from './taken.mjs';
 
 const Q_RE = /^[A-Za-z0-9_-]{22}$/;
 const TAB_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -102,6 +103,14 @@ export class HeldInbox {
     try { frame = JSON.parse(payload.raw); } catch { return 'taken'; }
     const from = this.wisp.heldFrom(e.tab, payload);
     if (!from) return this.count('refused', 'came from a device that is signed out', { wake: false });
+    // An id of the tab's own: it keeps the message until it hears that the backbone took it, and
+    // may have sent it before.
+    const own = frame?.t === 'msg' && isTabId(frame.id) ? { session: from.session, id: frame.id } : null;
+    if (own) {
+      if (this.wisp.taken.has(own.session, own.id)) { this.wisp.taken.tell(own.session, own.id); return 'taken'; }
+      if (this.entries.some((x) => x !== e && x.own?.id === own.id && x.own.session === own.session)) return 'taken'; // that one will be answered
+      e.own = own;
+    }
     if (frame?.t !== 'msg') {
       if (OTHERS.has(frame?.t)) this.wisp.fromEndpoint(from.ep, frame);
       return 'taken';
@@ -113,7 +122,9 @@ export class HeldInbox {
       const tries = this.state.head?.id === e.id ? this.state.head.tries + 1 : 1;
       if (tries > TRIES) {
         const kept = this.wisp.undelivered({ endpoint: from.ep.id, identity: from.ep.identity, module: frame.module, id: e.id }, frame.data, `the backbone was given it ${TRIES} times and never finished with it`);
-        return kept ? 'taken' : this.wait('the disk takes nothing');
+        if (!kept || (own && !this.wisp.taken.note(own.session, own.id))) return this.wait('the disk takes nothing');
+        if (own) this.wisp.taken.tell(own.session, own.id);
+        return 'taken';
       }
       this.state.head = { id: e.id, tries };
       this.save();
@@ -122,7 +133,7 @@ export class HeldInbox {
     this.wisp.toBackbone({
       t: 'msg',
       ack: e.id,
-      from: { endpoint: from.ep.id, identity: from.ep.identity, module: frame.module, id: e.id, ...(e.late ? { queuedAt: Math.min(e.at, Date.now()) } : {}) },
+      from: { endpoint: from.ep.id, identity: from.ep.identity, module: frame.module, id: own?.id ?? e.id, ...(e.late ? { queuedAt: Math.min(e.at, Date.now()) } : {}) },
       data: frame.data,
     });
     return 'given';
@@ -139,6 +150,10 @@ export class HeldInbox {
       return;
     }
     if (slow) this.wisp.log('queue.slow', { detail: 'the backbone\'s handler for a message has not finished after a while; the message counts as taken' });
+    if (e.own) {
+      if (!this.wisp.taken.note(e.own.session, e.own.id)) { e.state = 'new'; this.wait('the disk takes nothing'); return; }
+      this.wisp.taken.tell(e.own.session, e.own.id);
+    }
     e.state = 'taken';
     this.settle();
   }
