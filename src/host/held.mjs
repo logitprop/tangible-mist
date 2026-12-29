@@ -149,7 +149,9 @@ export class HeldInbox {
   wait(reason) {
     if (!this.waiting) {
       this.waiting = true;
-      const why = reason ?? (this.wisp.worker ? 'a module of the backbone is not running (mist ls)' : 'the backbone is not running');
+      const why = reason ?? (!this.wisp.worker ? 'the backbone is not running'
+        : this.wisp.backbone?.modules.length === 0 ? 'the backbone has no module any more'
+          : 'a module of the backbone is not running (mist ls)');
       this.wisp.log('queue.waiting', { detail: `messages from members wait on the edge: ${why}` });
     }
     return 'wait';

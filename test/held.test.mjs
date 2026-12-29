@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import net from 'node:net';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, writeSync, appendFileSync, existsSync, renameSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, writeSync, appendFileSync, existsSync, renameSync, rmSync, statSync } from 'node:fs';
 import { generateKeyPairSync } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -255,6 +255,30 @@ test('a broken module that is taken away: what waited arrives, without another m
   await mist('rm', 'fam', 'backbone', 'extra');
   await arrived(cids);
   once(cids);
+  t.ws.close();
+});
+
+test('the only module, broken, is taken away and pushed anew: what waited goes to the new one, also over a restart', async () => {
+  const t = await tab();
+  await pushChat("export default () => { throw new Error('on purpose'); }");
+  await until('it is broken', async () => JSON.parse(await mist('wisps')).find((x) => x.id === 'fam').backbone.modules.find((m) => m.name === 'chat').status?.ok === false);
+  const cids = names(3);
+  t.say(cids[0]);
+  await wait(400);
+  await mist('rm', 'fam', 'backbone', 'chat');
+  t.say(cids[1]);
+  await wait(400);
+  await end(coreProc);
+  await startCore();
+  await linked();
+  t.say(cids[2]);
+  await wait(600);
+  assert.equal(queue().length, 3, 'they wait on the edge');
+  await pushChat();
+  await arrived(cids);
+  once(cids);
+  assert.ok(!(await events()).some((e) => e.type === 'message.undelivered' && e.id > 0 && cids.some((c) => JSON.stringify(e).includes(c))));
+  assert.ok(!existsSync(join(core.dir, 'wisps/fam/undelivered')) || !readdirSync(join(core.dir, 'wisps/fam/undelivered')).some((f) => cids.some((c) => readFileSync(join(core.dir, 'wisps/fam/undelivered', f), 'utf8').includes(c))), 'and in no file');
   t.ws.close();
 });
 

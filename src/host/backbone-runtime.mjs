@@ -14,6 +14,7 @@ const modules = new Map();
 const handlers = { message: new Set(), join: new Set(), leave: new Set() };
 let endpoints = workerData.endpoints;
 const failed = new Set(); // modules whose latest version did not load or mount
+let { emptied } = workerData; // the last module was taken away: probably its next version is on its way
 let early = []; // what arrives before the modules are up
 let loadQueue = Promise.resolve();
 const pushWaits = new Map();
@@ -63,9 +64,10 @@ function call(kind, ...args) {
 // A message the edge still holds is deleted there once this says it was taken: after the
 // handlers have run, also what they await. One that throws has taken it too (the error wakes
 // the agent), or a single bad message would stop all others. A backbone with a module that
-// failed takes nothing: the message might have been meant for just that one.
+// failed takes nothing: the message might have been meant for just that one. Nor does one whose
+// last module was taken away, until there is one again.
 async function takeHeld(msg) {
-  if (failed.size) return post({ t: 'took', ack: msg.ack, refused: true });
+  if (failed.size || emptied) return post({ t: 'took', ack: msg.ack, refused: true });
   if (handlers.message.size === 0) post({ t: 'forward', from: msg.from, data: msg.data });
   const running = call('message', msg.data, msg.from);
   let slow = false;
@@ -128,6 +130,7 @@ async function install(name, version) {
     const cleanup = await mount?.(makeCtx(inst, handoff, prev?.version ?? null));
     if (typeof cleanup === 'function') inst.main = cleanup;
     failed.delete(name);
+    emptied = false;
     post({ t: 'module.status', name, version, ok: true });
   } catch (err) {
     failed.add(name);
@@ -139,9 +142,9 @@ async function install(name, version) {
 function remove(name) {
   failed.delete(name); // also one that never loaded
   const inst = modules.get(name);
-  if (!inst) return;
-  teardown(inst, 'remove');
+  if (inst) teardown(inst, 'remove');
   modules.delete(name);
+  emptied = modules.size === 0;
 }
 
 // why is 'swap' or 'remove'. Returns what the module's own cleanup returned: on a swap,

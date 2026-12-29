@@ -196,6 +196,7 @@ export class Wisp {
         dataDir: join(this.dir, 'data'),
         modules: this.backbone.modules,
         endpoints: this.endpointList(),
+        emptied: !this.backbone.modules.length && Object.keys(this.meta.next.backbone).length > 0,
       },
     });
     this.worker = w;
@@ -243,7 +244,7 @@ export class Wisp {
         if (m.ok) this.link?.inbox.backboneUp();
         break;
       // It may have been the broken one that everything waited for.
-      case 'removed': this.link?.inbox.backboneUp(); break;
+      case 'removed': if (this.backbone.modules.length) this.link?.inbox.backboneUp(); break;
       case 'took': this.link?.inbox.took(m); break;
       case 'forward':
         if (!this.undelivered(m.from, m.data, 'the backbone has no handler for messages', { asEvent: true })) this.link?.inbox.notKept(m.from.id);

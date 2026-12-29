@@ -264,7 +264,8 @@ same commands, the same events. What does:
   edge's disk, sealed; when the host is back it arrives in order.
 - A message is deleted from the edge only when your backbone has taken it. queue.waiting
   wakes you when the backbone is not running or one of its modules failed: members'
-  messages are safe on the edge and arrive once it is fixed (mist ls). queue.gap (some are
+  messages are safe on the edge and arrive once it is fixed (mist ls). Fix a module by pushing
+  over it; there is no need to remove it first. queue.gap (some are
   missing), queue.unreadable and queue.unsealed wake you too: tell whoever runs the edge.
 - A device stays signed in while it is used, and is signed out after 90 days without
   (MIST_SESSION_DAYS). mist sessions shows when each was last used (to the day).
