@@ -242,6 +242,8 @@ export class Wisp {
         this.save('backbone');
         if (m.ok) this.link?.inbox.backboneUp();
         break;
+      // It may have been the broken one that everything waited for.
+      case 'removed': this.link?.inbox.backboneUp(); break;
       case 'took': this.link?.inbox.took(m); break;
       case 'forward':
         if (!this.undelivered(m.from, m.data, 'the backbone has no handler for messages', { asEvent: true })) this.link?.inbox.notKept(m.from.id);

@@ -87,7 +87,7 @@ parentPort.on('message', (msg) => {
 function handle(msg) {
   switch (msg.t) {
     case 'load': enqueue(() => install(msg.name, msg.version)); break;
-    case 'remove': enqueue(() => remove(msg.name)); break;
+    case 'remove': enqueue(() => { remove(msg.name); post({ t: 'removed' }); }); break;
     case 'endpoints': endpoints = msg.endpoints; break;
     case 'msg':
       if (msg.ack) { takeHeld(msg); break; }
@@ -137,11 +137,11 @@ async function install(name, version) {
 }
 
 function remove(name) {
+  failed.delete(name); // also one that never loaded
   const inst = modules.get(name);
   if (!inst) return;
   teardown(inst, 'remove');
   modules.delete(name);
-  failed.delete(name);
 }
 
 // why is 'swap' or 'remove'. Returns what the module's own cleanup returned: on a swap,

@@ -244,6 +244,20 @@ test('a backbone that does not come up takes nothing: the messages wait on the e
   t.ws.close();
 });
 
+test('a broken module that is taken away: what waited arrives, without another message', async () => {
+  const t = await tab();
+  await pushChat("throw new Error('on purpose')", 'extra');
+  await until('it is broken', async () => JSON.parse(await mist('wisps')).find((x) => x.id === 'fam').backbone.modules.find((m) => m.name === 'extra').status?.ok === false);
+  const cids = names(3);
+  cids.forEach((c) => t.say(c));
+  await wait(400);
+  assert.ok(!got().some((g) => cids.includes(g.cid)), 'they wait');
+  await mist('rm', 'fam', 'backbone', 'extra');
+  await arrived(cids);
+  once(cids);
+  t.ws.close();
+});
+
 test('what arrives while the backbone\'s modules are still loading waits for them', async () => {
   await pushChat(`await new Promise((r) => setTimeout(r, 1500));\n${CHAT}`);
   await end(coreProc);
