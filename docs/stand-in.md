@@ -1,6 +1,6 @@
 # The stand-in: a wisp while its backbone is away
 
-**Status: a proposal. Nothing of this is built.**
+**Status: agreed, being built.** What is described here is the plan, not yet the code.
 
 A wisp lives where its backbone runs, often a laptop. When that is off, a page that is open
 gets no answers, and one that is opened stays empty. A **stand-in** is a module the agent
@@ -68,37 +68,55 @@ the device's copy, only while offline, or never.
    device is there because the stand-in put it into its store.
 2. **The service worker opens the page without a network.** It fetches the page and the
    fixed files from the network, always, and uses its copy only if the network does not
-   answer within 3 seconds. An answer from the server, also a refusal, is never replaced by
-   the copy. No agent code runs in the service worker: a broken one can lock a person out
+   answer within 3 seconds, or a proxy says the server is not there (502 to 504). Any other
+   answer from the server is never replaced by the copy. The copy keeps the page's original
+   headers, so its content security policy holds offline, too. No agent code runs in the service worker: a broken one can lock a person out
    of a page, and nothing could be pushed to repair it.
 3. **It says that it is a copy.** While the backbone is not there, the wrapper's corner shows
    that, with the time of the last contact. A board may say it better, not instead.
 
 Only wisps that have a stand-in keep anything on a device. For all others nothing changes.
+A session made to live in a frame (`--framed`) keeps nothing either.
 
 ## What lies on the device, and for how long
 
 - The page, the fixed files, the stand-in's code, and its store. **Not encrypted by us:** a
   key in the same place would protect nothing. The device's own encryption does, so a
   screen lock is a condition for anything private.
-- **Entries expire.** `ctx.store.set(key, value, { days })`; the wrapper deletes what is over
-  before the stand-in starts.
+- **Entries expire.** `ctx.store.set(key, value, { days })`, at most and by default
+  `keepDays`; the wrapper deletes what is over before the stand-in starts.
 - **No contact, no copy.** If the device has not reached the server for `keepDays` (set with
   the stand-in, 30 by default), the wrapper wipes everything at the next opening, before
-  anything is shown.
+  anything is shown. The server answering counts as contact, also while the backbone is away.
+- **The copy belongs to one sign-in.** A new session on the device, another person or
+  another invite, starts empty.
 - **`ctx.forget()`** wipes it at once, for a button "delete from this phone".
+- **On a host that serves several wisps from one origin** (a private network's), each
+  wisp's code can read every other's copy, as it can read their pages today. Private things
+  belong behind an edge of their own, which has its own origin.
 
 ## When a device is signed out
 
-Everything above is deleted, unsent messages included, as soon as the device learns of it:
+Everything is deleted as soon as the device learns of it: databases, caches, local and
+session storage, the push subscription, the service worker. Never the cookies: a parent
+domain's would go, too. The device learns of it from
 
 - a tab that is open: the server closes its socket with "signed out" (as today);
-- a page that is opened: the server refuses it, and the service worker wipes on that answer;
+- a page that is opened: the server's refusal;
 - a tab whose socket is refused: the browser does not tell a page why, so the wrapper asks
-  (`GET /w/<wisp>/signed-in`: yes or no) before it believes in a mere lack of network.
+  (`GET /w/<wisp>/signed-in`, same origin only, never cached) before it believes in a mere
+  lack of network.
 
-A stolen device that stays offline keeps its copy until `keepDays` are over, and only if
-someone opens the page then.
+**Only on a clear word.** The server says it with a header of its own (`x-mist:
+signed-out`). No 403, 410 or 5xx without it wipes anything, or a deploy, a proxy or an
+emergency switch in between would empty people's devices.
+
+**Unsent messages are not dropped in silence.** What waits in `ctx.toBackbone` is the
+person's words. If the session is still valid, they are sent and confirmed first. If it is
+not, the page says how many were not sent, without their text.
+
+A stolen device that stays offline keeps its copy until `keepDays` are over, and it is
+deleted then only if someone opens the page.
 
 ## If someone takes over an edge
 
@@ -109,12 +127,21 @@ page, and **leave code behind** that starts offline. Against the second:
 - **The core names the code.** With every contact it says which stand-in this is (version
   and SHA-256). The wrapper runs no other from then on and deletes what differs. `onCode`
   brings the same for the board's modules, and `ctx.run` runs only code the core has named.
-- **A clean start for all devices.** The service worker's file carries a number the edge is
-  started with (`MIST_EPOCH`). Browsers check that file past the service worker itself. A
-  new number makes every device wipe page, code and store at its next contact.
+- **A foreign service worker is replaced.** A captured edge can register one under a name of
+  its own, and a 404 for that name does not remove it: it would stay for good. Browsers ask
+  for a worker's file past the worker itself and mark the request (`Service-Worker:
+  script`). So the edge answers every such request, whatever the path, with the fixed
+  worker; and that worker, finding itself under any other address than its own, deletes
+  caches and stores and unregisters.
+- **A clean start for all devices.** The worker's file carries a number the edge is started
+  with (`MIST_EPOCH`). A new number makes every device wipe page, code and store at its next
+  contact, after its unsent messages have been confirmed.
 
-Between the clean-up and that next contact a device may open what the captured edge left.
-And while an edge is captured, it can lie about all of this, as it can about everything.
+**What remains:** a worker can be registered so that the browser asks for its file at most
+once a day. So what a captured edge left can still run for up to a day after the first
+contact with the clean one. And while an edge is captured, it can lie about all of this, as
+it can about everything. After a real capture, move the wisp to a new address and invite
+everyone anew.
 
 ## Sharing from other apps
 
@@ -124,12 +151,15 @@ pieces are fixed; what a wisp makes of a file is its own business:
 
 - **The manifest entry**, per wisp and off by default: `mist app <wisp> --share
   application/pdf,image/*`.
-- **The service worker takes the form**: POST only, at most 20 MB in all, kept on the device
-  for a day. It then opens the wisp, and modules get it: `ctx.onShare((share) => …)` with
-  title, text and files, again after a reload until `share.done()`.
+- **The service worker takes the form**: only a POST, only as a page load, only at that one
+  path, at most 20 MB in all. It is kept on the device for a day, at most five at a time (the
+  oldest goes, or any website could fill the device). It then opens the wisp, and modules
+  get it: `ctx.onShare((share) => …)` with title, text and files, again after a reload until
+  `share.done()`.
 
 The file does not leave the device by this. Any website can send a form to that address, so
-a wisp must treat it as a draft and ask before sending. Without the service worker the
+a wisp must treat it as a draft and ask before sending. The kinds of files in the manifest
+are a wish, not a check: what a file is, the backbone finds out from its bytes. Without the service worker the
 request reaches the edge, which answers 404 and reads no body, as today.
 
 ## Not in this version
