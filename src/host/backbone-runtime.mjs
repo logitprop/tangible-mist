@@ -69,15 +69,27 @@ function call(kind, ...args) {
 async function takeHeld(msg) {
   if (failed.size || emptied) return post({ t: 'took', ack: msg.ack, refused: true });
   if (handlers.message.size === 0) post({ t: 'forward', ack: msg.ack, from: msg.from, data: msg.data });
-  const running = call('message', msg.data, msg.from);
-  let slow = false;
-  if (running.length) {
-    let timer;
-    const limit = new Promise((r) => { timer = setTimeout(() => { slow = true; r(); }, HANDLER_MS); });
-    await Promise.race([Promise.all(running), limit]);
-    clearTimeout(timer);
-  }
+  const slow = await finished(call('message', msg.data, msg.from));
   post({ t: 'took', ack: msg.ack, ...(slow ? { slow: true } : {}) });
+}
+
+// Resolves when the handlers are through, or to true if they take too long.
+async function finished(running) {
+  if (!running.length) return false;
+  let timer;
+  const limit = new Promise((r) => { timer = setTimeout(r, HANDLER_MS, true); });
+  const slow = await Promise.race([Promise.all(running).then(() => false), limit]);
+  clearTimeout(timer);
+  return slow;
+}
+
+// A new tab counts as set up once the handlers are through, what they await included. Not by a
+// backbone with a broken module: just that one may be the one that fills the tabs.
+async function joined(endpoint) {
+  const whole = !failed.size && !emptied;
+  if (handlers.join.size === 0 && endpoint.isNew) post({ t: 'forward-join', endpoint });
+  await finished(call('join', endpoint));
+  if (whole && endpoint.isNew) post({ t: 'joined', endpoint: endpoint.id });
 }
 
 const WAITS = new Set(['msg', 'join', 'leave']);
@@ -96,10 +108,7 @@ function handle(msg) {
       if (handlers.message.size === 0) post({ t: 'forward', from: msg.from, data: msg.data });
       else call('message', msg.data, msg.from);
       break;
-    case 'join':
-      if (handlers.join.size === 0) { if (msg.endpoint.isNew) post({ t: 'forward-join', endpoint: msg.endpoint }); }
-      else call('join', msg.endpoint);
-      break;
+    case 'join': joined(msg.endpoint); break;
     case 'leave': call('leave', msg.endpoint); break;
     case 'eval': runEval(msg); break;
     case 'pushTo.result': pushWaits.get(msg.id)?.(msg.result); pushWaits.delete(msg.id); break;

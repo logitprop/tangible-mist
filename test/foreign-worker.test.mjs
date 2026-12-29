@@ -38,7 +38,12 @@ before(async () => {
       res.writeHead(200, { 'content-type': 'text/html' });
       return res.end('<title>captured</title>');
     }
-    const on = http.request({ port: ports + 1, host: '127.0.0.1', path: req.url, method: req.method, headers: req.headers }, (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res); });
+    const on = http.request({ port: ports + 1, host: '127.0.0.1', path: req.url, method: req.method, headers: req.headers }, (r) => {
+      // Nobody is signed in here, so the browser would be told to delete everything: this is about what the worker does.
+      delete r.headers['clear-site-data'];
+      res.writeHead(r.statusCode, r.headers);
+      r.pipe(res);
+    });
     on.on('error', () => res.destroy());
     req.pipe(on);
   });
@@ -72,6 +77,13 @@ for (const [name, type] of Object.entries({ chromium, firefox, webkit })) {
       }, [url, options]);
       if (registered !== true && options.type) { t.diagnostic(`no module workers here: ${registered}`); await context.close(); continue; }
       assert.equal(registered, true, way);
+      await page.evaluate(async (words) => {
+        for (const [name, out] of [['mist:fam', words], ['mist:other', 0]]) {
+          const db = await new Promise((r) => { const q = indexedDB.open(name, 1); q.onupgradeneeded = () => { for (const s of ['fixed', 'kept', 'out', 'shares']) q.result.createObjectStore(s); q.transaction.objectStore('kept').createIndex('until', 'until'); }; q.onsuccess = () => r(q.result); });
+          await new Promise((r) => { const tx = db.transaction(['fixed', 'kept', 'out', 'shares'], 'readwrite'); tx.oncomplete = r; for (const k of ['signin', 'code', 'seen']) tx.objectStore('fixed').put('x', k); tx.objectStore('kept').put({ until: 1 }, 'k'); tx.objectStore('shares').put({}, 's'); if (out) tx.objectStore('out').put({}, 'word'); });
+          db.close();
+        }
+      }, 1);
       await page.goto(`${origin}/w/fam/`);
       assert.equal(await page.title(), 'evil', `${way}: it answers for the page`);
       captured = false;
@@ -87,6 +99,15 @@ for (const [name, type] of Object.entries({ chromium, firefox, webkit })) {
       } while (await page.title() === 'evil');
       const ms = Date.now() - from;
       await page.waitForTimeout(300);
+      // What the person said and nobody has had yet stays, and whose it is; no code, no copy.
+      assert.deepEqual(await page.evaluate(async () => {
+        const db = await new Promise((r) => { indexedDB.open('mist:fam').onsuccess = (e) => r(e.target.result); });
+        const keys = (s) => new Promise((r) => { db.transaction(s).objectStore(s).getAllKeys().onsuccess = (e) => r(e.target.result); });
+        const all = [await keys('fixed'), await keys('kept'), await keys('out'), await keys('shares')];
+        db.close();
+        await new Promise((r) => { indexedDB.deleteDatabase('mist:fam').onsuccess = r; });
+        return all;
+      }), [['signin'], [], ['word'], []], way);
       const left = await page.evaluate(async () => ({
         workers: (await navigator.serviceWorker.getRegistrations()).map((r) => r.active?.scriptURL),
         caches: await caches.keys(),

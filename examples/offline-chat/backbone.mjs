@@ -21,8 +21,9 @@ export default function mount(ctx) {
     ctx.broadcast({ add: m });
   });
 
-  // A tab that opened from its device's copy runs the board already.
+  // Every new tab gets the board as it is now, also one that has opened from its device's copy:
+  // until then it runs that, and the same code is not mounted twice.
   ctx.onJoin((tab) => {
-    if (tab.isNew && !tab.modules.length) ctx.push(tab.id, 'board', readFileSync(join(ctx.dir, 'board.mjs'), 'utf8'));
+    if (tab.isNew) ctx.push(tab.id, 'board', readFileSync(join(ctx.dir, 'board.mjs'), 'utf8'));
   });
 }

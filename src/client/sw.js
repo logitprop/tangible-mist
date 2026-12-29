@@ -35,7 +35,7 @@ const reloadPages = (pages) => { for (const page of pages) page.navigate(page.ur
 // the server once left on this device. It clears up after that one, goes, and loads the open
 // pages again, which that one may have made.
 async function leave() {
-  if (own) await clear();
+  if (own) await clear({ words: true });
   await self.clients.claim();
   await self.registration.unregister();
   reloadPages(await self.clients.matchAll({ type: 'window' }));
@@ -43,14 +43,25 @@ async function leave() {
 
 // All that lies in this origin's caches and databases; where other wisps live here, too, only
 // this one's.
-async function clear() {
+// words: except what the person said and nobody has had yet, and whose it is.
+async function clear({ words = false } = {}) {
   for (const name of await caches.keys()) if (own || name.startsWith(`mist:${wisp}:`)) await caches.delete(name);
   const names = own ? (await indexedDB.databases?.() ?? []).map((d) => d.name) : [];
-  await Promise.all([...new Set([store, ...names])].map((name) => new Promise((r) => {
-    const q = indexedDB.deleteDatabase(name);
-    q.onsuccess = q.onerror = r;
-    setTimeout(r, 1000); // an open tab holds it: it goes when that one lets go
-  })));
+  await Promise.all([...new Set([store, ...names])].map(async (name) => {
+    if (words && name.startsWith('mist:') && await onlyWords(name).then(() => true, () => false)) return;
+    await new Promise((r) => {
+      const q = indexedDB.deleteDatabase(name);
+      q.onsuccess = q.onerror = r;
+      setTimeout(r, 1000); // an open tab holds it: it goes when that one lets go
+    });
+  }));
+}
+
+// Fails if there is nothing to keep, or if it is no store of ours: then all of it goes.
+async function onlyWords(name) {
+  if (!(await inStore('out', 'readonly', (s) => s.count(), name))) throw new Error('nothing waits');
+  await inStore('fixed', 'readwrite', (s) => { const q = s.getAllKeys(); q.onsuccess = () => { for (const k of q.result) if (k !== 'signin') s.delete(k); }; }, name);
+  for (const s of ['kept', 'shares']) await inStore(s, 'readwrite', (x) => x.clear(), name);
 }
 
 // ---- the page without a network
@@ -139,9 +150,9 @@ async function signedOut() {
 const unsent = () => inStore('out', 'readonly', (out) => out.count());
 
 // The store of standin.mjs, made here in the same way if it is not there.
-async function inStore(name, mode, fn) {
+async function inStore(name, mode, fn, database = store) {
   const db = await new Promise((yes, no) => {
-    const q = indexedDB.open(store, 1);
+    const q = indexedDB.open(database, 1);
     q.onupgradeneeded = () => {
       for (const s of ['fixed', 'kept', 'out', 'shares']) q.result.createObjectStore(s);
       q.transaction.objectStore('kept').createIndex('until', 'until');

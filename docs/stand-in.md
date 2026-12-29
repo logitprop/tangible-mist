@@ -49,8 +49,9 @@ export default function mount(ctx) {
 ```
 
 It is installed with `mist push <wisp> stand-in <module> [file] [--days 30]`, one per wisp, for
-every device at once. Set the handlers before the first `await` in `mount`: what comes in
-between passes by.
+every device at once. A page that is open gets it at once, and `onCode` runs for what the page
+runs already. Set the handlers before the first `await` in `mount`: what comes in between
+passes by.
 
 **A handler that returns `false` has dealt with it; anything else lets it pass, unchanged.**
 So an empty stand-in changes nothing, and each wisp decides for itself: always open from
@@ -64,10 +65,16 @@ the device's copy, only while offline, or never.
   written down on the device first, sent again after every reconnect and every reopening, and
   deleted once the backbone has taken it. It carries an id (`from.id` in the backbone) that the
   host remembers, so that it counts once.
-- **A tab that opens from the copy keeps its board.** It tells the host which modules it runs
-  already (name, version, hash); the host takes them for this tab's modules, and `onJoin` finds
-  them in `e.modules`. A backbone that pushes the board to every new tab anyway does no harm: the
-  same code is not mounted again.
+- **A tab that opens from the copy goes on with it until the backbone has set it up**, and then
+  runs exactly what the backbone gave it. For the backbone it is a new tab like any other: it
+  has no modules yet, and `onJoin` pushes what it always pushes. When its handlers are through,
+  the host tells the tab, and only then what was not pushed is taken down. The same code is not
+  mounted twice, and new code takes the old one's place with a handoff, so the page is never
+  empty in between. What runs from the copy is not reported to anyone as current: a page that
+  was repaired, or a module that was taken away, would live on just on the devices that use the
+  copy.
+- **While the backbone is broken or not running** nobody has set the tab up, and the copy goes
+  on, over reconnects, too. What the agent pushes by hand meanwhile is taken in after 2 s.
 
 ## What goes around it
 
@@ -84,12 +91,12 @@ the device's copy, only while offline, or never.
    connects. Without that nothing could start offline. Beside it lie which sign-in the copy
    belongs to, when the server was last there, and what waits for the backbone. Everything else
    that lies on the device is there because the stand-in put it into its store.
-2. **The service worker opens the page without a network.** It fetches the page and the
-   fixed files from the network, always, and uses its copy only if the network does not
-   answer within 3 seconds, or a proxy says the server is not there (502 to 504; the files that
-   follow the page do not wait for this again). Any other
-   answer from the server is never replaced by the copy. The copy keeps the page's original
-   headers, so its content security policy holds offline, too. No agent code runs in the service worker: a broken one can lock a person out
+2. **The service worker opens the page without a network.** It fetches the page and the fixed
+   files from the network, always, and uses its copy only if the network does not answer within
+   3 seconds, or a proxy says the server is not there (502 to 504; the files that follow the
+   page do not wait for this again). Any other answer from the server is never replaced by the
+   copy. The copy keeps the page's original headers, so its content security policy holds
+   offline, too. No agent code runs in the service worker: a broken one can lock a person out
    of a page, and nothing could be pushed to repair it.
 3. **It says that it is a copy.** While the backbone is not there, the wrapper's corner shows
    that, with the time of the last contact. A board may say it better, not instead.
@@ -160,18 +167,22 @@ page, and **leave code behind** that starts offline. Against the second:
   worker; and that worker, finding itself under any other address than its own, deletes
   caches and stores, unregisters, and loads the open pages again. (The answer needs
   `Service-Worker-Allowed: /`: a browser refuses a new version whose path does not cover the
-  scope, and the foreign one would stay.) Measured in Chromium, Firefox and WebKit: gone one to
-  three seconds after the first opening.
+  scope, and the foreign one would stay.) Only the person's unsent words are left. Measured in
+  Chromium, Firefox and WebKit: gone one to three seconds after the first opening.
 - **A clean start for all devices.** The worker's file and the page carry a number the edge is
   started with (`MIST_EPOCH`, letters and digits). With a new one every device deletes page,
   code and store at its next contact, before the stand-in would start. Only the messages that
   wait stay: they are the person's words, data and not code, and go out as usual.
+- **Not covered: words put into someone's mouth.** Among what waits there may also be messages
+  that whoever held the edge left on the device, and they go out in the person's name. They
+  could do that while they held it, too. After a real capture, go through what arrived from
+  that time with the people it came from.
 
-**What remains:** code left behind runs until the first contact with the clean edge. A worker can be registered so that the browser asks for its file at most
-once a day. So what a captured edge left can still run for up to a day after the first
-contact with the clean one. And while an edge is captured, it can lie about all of this, as
-it can about everything. After a real capture, move the wisp to a new address and invite
-everyone anew.
+**What remains:** code left behind runs until the first contact with the clean edge. A worker
+can be registered so that the browser asks for its file at most once a day. So what a captured
+edge left can still run for up to a day after the first contact with the clean one. And while
+an edge is captured, it can lie about all of this, as it can about everything. After a real
+capture, move the wisp to a new address and invite everyone anew.
 
 ## Sharing from other apps
 

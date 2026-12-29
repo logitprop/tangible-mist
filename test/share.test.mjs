@@ -46,7 +46,7 @@ for (const [i, [name, type]] of Object.entries({ chromium, firefox, webkit }).en
     const open = async () => { const p = await context.newPage(); await p.goto(`${mist.origin}/w/fam/`); await p.waitForFunction(() => document.title === 'board'); await wait(200); return p; };
     const seen = (p) => p.evaluate(() => shares.map((s) => [s.title, s.text, s.read]));
 
-    await mist.pushCode('backbone', 'b', 'export default (ctx) => { ctx.onMessage(() => {}); }');
+    await mist.pushCode('backbone', 'b', `export default (ctx) => { ctx.onMessage(() => {}); ctx.onJoin((e) => { if (e.isNew) ctx.push(e.id, 'board', ${JSON.stringify(BOARD)}); }); }`);
     await mist.mist('app', 'fam', '--share', 'application/pdf, image/*');
     for (const bad of ['javascript:x', 'image/*,x"y', 'IMAGE/png', '*/*']) await assert.rejects(mist.mist('app', 'fam', '--share', bad), /kinds of files/, bad);
     await join_(mist, page, 'Ann');
@@ -59,8 +59,6 @@ for (const [i, [name, type]] of Object.entries({ chromium, firefox, webkit }).en
         action: '/w/fam/share', method: 'POST', enctype: 'multipart/form-data',
         params: { title: 'title', text: 'text', url: 'url', files: [{ name: 'files', accept: ['application/pdf', 'image/*'] }] },
       });
-      const ep = (await mist.overview()).endpoints.find((e) => e.connected).id;
-      await mist.pushCode(ep, 'board', BOARD);
       await until('the copy', () => page.evaluate(async () => (await navigator.serviceWorker.getRegistration()).active?.scriptURL.endsWith('?keep') && Boolean(await globalThis.standin?.store.get('code'))));
     });
 

@@ -212,7 +212,7 @@ function printOverview(h) {
     const who = e.identity ? ` ${JSON.stringify(e.identity)}` : '';
     const vp = e.caps?.viewport ? ` ${e.caps.viewport.w}x${e.caps.viewport.h}${e.caps.touch ? ' touch' : ''}` : '';
     const standin = e.standin ? ` · stand-in ${e.standin.name}@${e.standin.version}${e.standin.ok ? '' : ` FAILED(${e.standin.phase})`}` : '';
-    console.log(`${e.id}${who} ${state}${vp} · ${mods(e.modules)}${standin}`);
+    console.log(`${e.id}${who} ${state}${vp} · ${mods(e.modules)}${standin}${e.fresh ? ' · not set up by the backbone yet' : ''}`);
   }
 }
 

@@ -179,7 +179,8 @@ members' cookies.
 
 **Afterwards, on members' devices.** Their own code there, and a service worker they may have
 registered, go at the next contact with the clean edge. Start it with a new `MIST_EPOCH`, and
-every device also deletes the page, code and data a stand-in kept. Better still, move the wisp
+every device also deletes the page, code and data a stand-in kept, but not messages that still
+wait to be sent: some of those may not be the person's own. Better still, move the wisp
 to a new address and invite everyone anew.
 
 ## Access gate: two variants

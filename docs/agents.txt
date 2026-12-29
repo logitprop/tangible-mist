@@ -127,8 +127,7 @@ Backbone ctx:
                              acting twice would hurt. queuedAt (ms, like Date.now()) is there if
                              it had to wait: show that time, not the time it arrived. Its tab may
                              be gone by then (endpoint gone-...): reply to all, not to that one
-  onJoin(fn(e)), onLeave(fn(e))   e = {id, identity, caps, modules, isNew}. With a stand-in, a new
-                             tab can come with modules it runs already
+  onJoin(fn(e)), onLeave(fn(e))   e = {id, identity, caps, modules, isNew}
   send(endpointId, data, toModule?), broadcast(data, toModule?)
   push(endpointId, name, code)    install code in a tab, without you
   code(name, version)        an endpoint module's code, from disk
@@ -216,8 +215,12 @@ examples/offline-chat/ a small chat to start from.
   The host drops what was taken before; after a crash one can still come twice: drop ids you
   have. The time a person wrote something is what your stand-in puts into the data; it may be
   days ago, and a device's clock can be wrong.
-- A new tab may run your board already, from the copy: onJoin gets it in e.modules (isNew is
-  true all the same). Push to it if you like; the same code is not mounted again.
+- In onJoin, push to every new tab what it should run now, as without a stand-in. A tab may be
+  running a copy then; you don't see it in e.modules, and it need not concern you: the same
+  code is not mounted again, newer code takes its place (with a handoff), and what you did not
+  push goes when your onJoin handlers are through. So await in the handler whatever comes
+  before a push. isNew stays true, over reconnects, until that has happened once with all of
+  the backbone's modules running (mist ls: "not set up by the backbone yet").
 - The wrapper's corner says "copy, as of ..." while the backbone is away. Say it better on the
   board if you can, not instead.
 - What lies on a device is readable by whoever can unlock it, and goes when it is signed out,

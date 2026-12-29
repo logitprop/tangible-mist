@@ -206,7 +206,7 @@ export function startEdge() {
       if (!tab.hello) {
         if (m.t !== 'hello') return;
         clearTimeout(helloTimer);
-        tab.hello = { t: 'hello', endpoint: typeof m.endpoint === 'string' ? m.endpoint.slice(0, 64) : null, caps: m.caps ?? {}, hidden: Boolean(m.hidden), ...(Array.isArray(m.running) ? { running: m.running.slice(0, 50) } : {}) };
+        tab.hello = { t: 'hello', endpoint: typeof m.endpoint === 'string' ? m.endpoint.slice(0, 64) : null, caps: m.caps ?? {}, hidden: Boolean(m.hidden) };
         tabs.set(tab.id, tab);
         used(session);
         if (link) open(tab);

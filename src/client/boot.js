@@ -178,7 +178,7 @@ function connect() {
   ws = new WebSocket(url);
   ws.onopen = () => {
     opened = true;
-    ws.send(JSON.stringify({ t: 'hello', endpoint, caps: caps(), hidden: document.hidden, ...(standIn.active ? { running: running() } : {}) }));
+    ws.send(JSON.stringify({ t: 'hello', endpoint, caps: caps(), hidden: document.hidden }));
   };
   ws.onmessage = (ev) => {
     let msg;
@@ -209,25 +209,46 @@ async function askSignedIn() {
   } catch {}
 }
 
-// What this tab runs already, from the copy: a new tab then keeps it, instead of being told to
-// run nothing until the backbone has got to it.
-function running() {
-  return [...modules.values()].map((m) => ({ name: m.name, version: m.version, sha: standIn.named(m.name) })).filter((m) => m.sha);
+// list: all that the host wants this tab to run. part: more is to come (see fresh).
+function hostWants(list, change, { again = false, part = false, after = () => {} } = {}) {
+  hostModules = list;
+  if (!standIn.active) {
+    enqueue(async () => { await change(); await after(); });
+    return;
+  }
+  const kept = part ? [...modules.values()].filter((m) => m.copy && !list.some((x) => x.name === m.name)).map(({ name, version, code }) => ({ name, version, code })) : [];
+  standIn.fromHost(list, kept, () => enqueue(() => apply(list, { again, part }))).then(() => enqueue(after), (err) => reportError(err, { phase: 'framework' }));
 }
 
-// list: all that the host wants this tab to run.
-function hostWants(list, change, { again = false, after = () => {} } = {}) {
+// A new tab that has opened from the copy goes on with it until the backbone has set the tab up
+// (joined), and then runs exactly what it was given. So nothing old outlives a repair, and the
+// page is not empty in between. If the backbone takes long, or is broken and the agent does it by
+// hand, what has come by then is taken in already.
+let fresh = false;
+let partTimer = null;
+const PART_MS = 2000;
+function given(list, change) {
+  if (!fresh) return hostWants(list, change);
   hostModules = list;
-  if (standIn.active) standIn.fromHost(list, () => enqueue(() => apply(list, { again }))).then(() => enqueue(after), (err) => reportError(err, { phase: 'framework' }));
-  else enqueue(async () => { await change(); await after(); });
+  partTimer ??= setTimeout(() => {
+    partTimer = null;
+    if (fresh) hostWants(hostModules, null, { part: true });
+  }, PART_MS);
+}
+function setUp() {
+  if (!fresh) return;
+  fresh = false;
+  clearTimeout(partTimer);
+  partTimer = null;
+  hostWants(hostModules, () => apply(hostModules), { again: true });
 }
 
 const broken = new Map(); // module -> the version that did not load
 
 // again: also what did not load the last time.
-async function apply(list, { copy = false, again = false } = {}) {
+async function apply(list, { copy = false, again = false, part = false } = {}) {
   for (const name of [...modules.keys()]) {
-    if (!list.some((m) => m.name === name)) remove(name);
+    if (!list.some((m) => m.name === name) && !(part && modules.get(name).copy)) remove(name);
   }
   for (const m of list) {
     const now = modules.get(m.name);
@@ -260,28 +281,41 @@ function handle(msg) {
       standIn.connection('yes', identity);
       let before;
       enqueue(() => { before = new Set(modules.values()); });
-      hostWants(msg.modules, () => apply(msg.modules, { again: true }), { again: true, after: async () => {
+      const after = async () => {
         // A module that ran through the gap missed what was sent meanwhile; it hears of the
         // reconnect. One installed just now loaded its state in mount.
         for (const h of [...connectHandlers]) {
           if (!before.has(h.inst) || modules.get(h.inst.name) !== h.inst) continue;
           try { await h.fn(); } catch (err) { reportError(err, { module: h.inst.name, version: h.inst.version, phase: 'connect' }); }
         }
-      } });
+      };
+      clearTimeout(partTimer);
+      partTimer = null;
+      fresh = Boolean(msg.fresh) && standIn.active;
+      if (fresh) {
+        hostModules = [];
+        enqueue(after);
+        if (msg.modules.length) given(msg.modules);
+      } else hostWants(msg.modules, () => apply(msg.modules, { again: true }), { again: true, after });
       break;
     }
     case 'push': {
       const { name, version, code } = msg;
       const at = hostModules.findIndex((m) => m.name === name);
-      hostWants(at < 0 ? [...hostModules, { name, version, code }] : hostModules.with(at, { name, version, code }), () => install(name, version, code));
+      given(at < 0 ? [...hostModules, { name, version, code }] : hostModules.with(at, { name, version, code }), () => install(name, version, code));
       break;
     }
-    case 'remove': hostWants(hostModules.filter((m) => m.name !== msg.name), () => remove(msg.name)); break;
+    case 'joined': setUp(); break;
+    case 'remove': given(hostModules.filter((m) => m.name !== msg.name), () => remove(msg.name)); break;
     case 'msg':
       if (standIn.active) standIn.fromBackbone(msg.data, msg.to);
       else deliver(msg.data, msg.to);
       break;
-    case 'standin': standIn.told(msg.standin ?? null); break;
+    case 'standin':
+      standIn.told(msg.standin ?? null);
+      // One that comes to an open page is told at once what runs there.
+      if (msg.standin && !fresh) hostWants(hostModules, () => {});
+      break;
     case 'held': standIn.held(msg.id); break;
     case 'took': standIn.taken(msg.id); break;
     case 'eval': runEval(msg); break;

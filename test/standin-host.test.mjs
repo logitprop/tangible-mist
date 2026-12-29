@@ -146,47 +146,77 @@ test('without an edge in between it is the same: once, over a broken module and 
   t.ws.close();
 });
 
-test('a new tab says what it runs already: only what lies on the host, and only with its hash', async () => {
-  const a = await tab();
-  const { endpoint } = await a.first('welcome');
-  await mist.pushCode(endpoint, 'board', BOARD);
-  await mist.pushCode(endpoint, 'secret', SECRET);
-  const b = await tab({ running: [
-    { name: 'board', version: 1, sha: sha(BOARD) },
-    { name: 'board', version: 1, sha: sha(BOARD) },
-    { name: 'secret', version: 1, sha: '0'.repeat(64) },
-    { name: 'secret', version: 1 },
-    { name: 'evil', version: 1, sha: sha('evil') },
-    { name: '../backbone/b', version: 1, sha: sha(BACKBONE) },
-    { name: 'board', version: '../../backbone/b/1', sha: sha(BACKBONE) },
-    null, 7, 'x',
-  ] });
-  const welcome = await b.first('welcome');
-  assert.deepEqual(welcome.modules, [{ name: 'board', version: 1, code: BOARD }]);
-  assert.ok(!JSON.stringify(b.heard).includes('Sam'), 'code it does not have is not handed out');
-  await until('the backbone', () => (mist.data('joins') ?? '').trim().split('\n').at(-1) === '[{"name":"board","version":1}]');
-  // A tab the host knows runs what the host has noted for it, whatever it says.
+test('a new tab is told when the backbone has set it up; what it says it runs counts for nothing', async () => {
+  // Without a stand-in there is nothing to wait for.
+  const plain = await tab();
+  assert.equal((await plain.first('welcome')).fresh, undefined);
+  await wait(300);
+  assert.ok(!plain.heard.some((m) => m.t === 'joined'));
+  plain.ws.close();
+
+  await mist.pushCode('stand-in', 'chat', 'export default () => {}');
+  const push = (code, wrap = 'await 0;') => mist.pushCode('backbone', 'filler', `import { appendFileSync } from 'node:fs'; import { join } from 'node:path'; export default (ctx) => ctx.onJoin(async (e) => { appendFileSync(join(ctx.dir, 'filled'), JSON.stringify({ id: e.id, isNew: e.isNew }) + '\\n'); if (!e.isNew) return; ${wrap} if (!e.modules.some((m) => m.name === 'board')) ctx.push(e.id, 'board', ${JSON.stringify(code)}); })`);
+  await push(BOARD, 'await new Promise((r) => setTimeout(r, 300));');
+  const joins = () => (mist.data('filled') ?? '').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  const claim = { running: [{ name: 'board', version: 1, sha: sha(BOARD) }, { name: 'secret', version: 1, sha: sha(SECRET) }] };
+  const a = await tab(claim);
+  const welcome = await a.first('welcome');
+  assert.deepEqual([welcome.fresh, welcome.modules], [true, []]);
+  await a.first('joined');
+  assert.deepEqual(a.heard.map((m) => m.t).filter((t) => ['push', 'joined'].includes(t)), ['push', 'joined'], 'after all that its handlers did, also what they awaited');
+  // The same tab again: it is set up.
   a.ws.close();
-  await until('it is gone', async () => !(await mist.overview()).endpoints.find((e) => e.id === endpoint).connected);
-  const again = await tab({ endpoint, running: [] });
-  assert.deepEqual((await again.first('welcome')).modules.map((m) => m.name), ['board', 'secret']);
-  again.ws.close(); b.ws.close();
+  await until('it is gone', async () => !(await mist.overview()).endpoints.find((e) => e.id === welcome.endpoint).connected);
+  const again = await tab({ endpoint: welcome.endpoint });
+  const w2 = await again.first('welcome');
+  assert.deepEqual([w2.fresh, w2.modules.map((m) => m.name)], [undefined, ['board']]);
+  again.ws.close();
+
+  // The board is repaired where the backbone has it: the next tab gets that, whatever it claims.
+  const NEW = 'export default () => { /* repaired */ }';
+  await push(NEW);
+  const b = await tab(claim);
+  await b.first('joined');
+  assert.deepEqual(b.heard.filter((m) => m.t === 'push').map((m) => m.code), [NEW]);
+  b.ws.close();
+
+  // A backbone with a broken module, or none, has set up nothing: over a new connection, too.
+  await mist.pushCode('backbone', 'filler', 'throw new Error("on purpose")');
+  await mist.pushCode('backbone', 'worse', 'throw new Error("on purpose")');
+  await until('it is broken', async () => (await mist.overview()).backbone.modules.find((m) => m.name === 'worse').status?.ok === false);
+  const c = await tab();
+  const id = (await c.first('welcome')).endpoint;
+  await wait(400);
+  assert.ok(!c.heard.some((m) => m.t === 'joined'));
+  assert.match(await mist.mist('ls', 'fam'), new RegExp(`^${id}.* not set up by the backbone yet$`, 'm'));
+  c.ws.close();
+  await until('it is gone', async () => !(await mist.overview()).endpoints.find((e) => e.id === id).connected);
+  await mist.mist('rm', 'fam', 'backbone', 'worse');
+  await push(NEW);
+  await until('it is repaired', async () => (await mist.overview()).backbone.modules.find((m) => m.name === 'filler').status?.ok);
+  const d = await tab({ endpoint: id });
+  assert.equal((await d.first('welcome')).fresh, true);
+  await d.first('joined');
+  assert.equal(joins().filter((j) => j.id === id && j.isNew).length, 2, 'onJoin took it for a new one again');
+  d.ws.close();
+  await mist.mist('rm', 'fam', 'backbone', 'filler');
+  await mist.mist('rm', 'fam', 'stand-in', 'chat');
 });
 
 test('one stand-in per wisp, for 1 to 365 days', async () => {
   const code = 'export default () => {}';
   const fails = async (re, ...args) => { await assert.rejects(mist.pushCode('stand-in', ...args), re); };
-  const r = await mist.pushCode('stand-in', 'chat', code, '--days', '14');
-  assert.deepEqual([r.version, r.days], [1, 14]);
+  const { version, days } = await mist.pushCode('stand-in', 'chat', code, '--days', '14');
+  assert.equal(days, 14);
   assert.equal((await mist.pushCode('stand-in', 'chat', code)).days, 14, 'a new version keeps the days');
   await fails(/only one/, 'other', code);
   await fails(/1 to 365/, 'chat', code, '--days', '0');
   await fails(/1 to 365/, 'chat', code, '--days', '9999');
   const t = await tab();
   const { standin } = await t.first('welcome');
-  assert.deepEqual(standin, { name: 'chat', version: 2, days: 14, code });
-  assert.match(await mist.mist('ls', 'fam'), /^stand-in {2}chat@2 · kept on devices for 14 days without contact$/m);
-  assert.equal(await mist.mist('code', 'fam', 'stand-in', 'chat', '--version', '1'), code);
+  assert.deepEqual(standin, { name: 'chat', version: version + 1, days: 14, code });
+  assert.match(await mist.mist('ls', 'fam'), new RegExp(`^stand-in  chat@${version + 1} · kept on devices for 14 days without contact$`, 'm'));
+  assert.equal(await mist.mist('code', 'fam', 'stand-in', 'chat', '--version', String(version)), code);
   await assert.rejects(mist.mist('eval', 'fam', 'stand-in', 'return 1'), /runs in the tabs/);
   await mist.mist('rm', 'fam', 'stand-in', 'chat');
   assert.equal((await until('told', () => t.heard.find((m) => m.t === 'standin'))).standin, null);
@@ -212,6 +242,7 @@ test('only the server\'s own word signs a device out, and it says it to that bro
   assert.deepEqual(await refused('navigate', 'document'), [403, 'signed-out', '"storage"'], 'a link: the cookie would have come along');
   assert.deepEqual(await refused('cors', 'empty', 'same-origin'), [403, 'signed-out', null], 'the worker, which counts first what was not sent');
   for (const [mode, dest] of [['no-cors', 'image'], ['navigate', 'iframe'], ['navigate', 'object'], ['no-cors', 'empty'], [null]]) assert.deepEqual(await refused(mode, dest), [403, 'signed-out', null], `${mode} ${dest}`);
+  for (const ahead of [{ 'sec-purpose': 'prefetch' }, { 'sec-purpose': 'prefetch;prerender' }, { purpose: 'prefetch' }]) assert.equal((await plain({ 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document', ...ahead }))[2], null, 'fetched ahead: nobody has opened it');
 
   const asked = async (headers) => { const r = await get('/w/fam/signed-in', headers); return [r.status, r.headers.get('x-mist'), r.headers.get('access-control-allow-origin')]; };
   assert.deepEqual(await asked({ cookie }), [204, null, null]);

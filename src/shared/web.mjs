@@ -85,7 +85,8 @@ export function shellHead(id, app, { credentials = false, session, own, epoch })
 // Only then: a foreign site that embeds this address gets the same refusal, since the cookie
 // does not come along, and must not be able to empty the person's device with it.
 export function signedOut(req, own) {
-  const opened = req.headers['sec-fetch-mode'] === 'navigate' && req.headers['sec-fetch-dest'] === 'document';
+  const opened = req.headers['sec-fetch-mode'] === 'navigate' && req.headers['sec-fetch-dest'] === 'document'
+    && !req.headers['sec-purpose'] && !req.headers.purpose; // (fetched ahead, for a page nobody has opened)
   return { 'x-mist': 'signed-out', ...(own && opened ? { 'clear-site-data': '"storage"' } : {}) };
 }
 

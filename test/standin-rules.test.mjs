@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { writeFileSync } from 'node:fs';
+import { writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { chromium, firefox, webkit } from 'playwright';
 import { setup, join_, until, wait, launch_, inCorner } from './standin-setup.mjs';
@@ -416,6 +416,101 @@ each(ALL, 'whose copy, and how old', async (t, mist, browser) => {
       const l = await lying(page);
       return !l.stores.length && !l.caches.length && l.local.join() === 'draft' && l.workers.every((w) => w === '');
     });
+  });
+});
+
+// Gives every new tab what lies in its folder, unless it has it already (as real ones do).
+const FILLER = `import { readFileSync, existsSync } from 'node:fs'; import { join } from 'node:path';
+  export default (ctx) => { ctx.onJoin(async (e) => { for (const name of ['board', 'extra', 'late']) {
+    const f = join(ctx.dir, name + '.mjs');
+    if (!existsSync(f) || e.modules.some((m) => m.name === name)) continue;
+    if (name === 'late') await new Promise((r) => setTimeout(r, 3500));
+    ctx.push(e.id, name, readFileSync(f, 'utf8'));
+  } }); ctx.onMessage(() => {}); }`;
+const NOTED = (what) => `export default (ctx) => { (globalThis.life ??= []).push('${what} in'); globalThis.connects = 0; ctx.onConnect(() => { globalThis.connects++; }); return (why) => { life.push('${what} ' + why); }; }`;
+each(ALL, 'a tab from the copy runs what the backbone gives now', async (t, mist, browser) => {
+  const put = (name, code) => writeFileSync(join(mist.coreDir, 'wisps/fam/data', `${name}.mjs`), code);
+  const drop = (name) => rmSync(join(mist.coreDir, 'wisps/fam/data', `${name}.mjs`));
+  put('board', NOTED('one'));
+  put('extra', NOTED('extra'));
+  await mist.pushCode('backbone', 'fill', FILLER);
+  await mist.pushCode('stand-in', 'probe', PROBE);
+  const context = await browser.newContext();
+  let page = await context.newPage();
+  await join_(mist, page, 'Ann');
+  const codes = () => page.evaluate(async () => ((await globalThis.probe?.store.get('code')) ?? []).map((m) => m.name).join());
+  const life = () => page.evaluate(() => globalThis.life?.join());
+  const settled = () => until('it is set up', async () => { const e = (await mist.overview()).endpoints.find((x) => x.connected); return e && !e.fresh; });
+  const open = async () => { page = await reopen(page); await page.goto(`${mist.origin}/w/fam/`); };
+  await until('the copy', async () => await codes() === 'board,extra' && await copied(page));
+
+  await t.test('the same code goes on, mounted once, and hears that it is connected', async () => {
+    await open();
+    await settled();
+    await wait(300);
+    assert.equal(await life(), 'one in,extra in');
+    assert.equal(await page.evaluate(() => connects), 2, 'each of the two, once');
+    assert.deepEqual((await mist.overview()).endpoints.find((e) => e.connected).modules.map((m) => [m.name, m.status?.ok]), [['board', true], ['extra', true]]);
+  });
+
+  await t.test('repaired where only the backbone has it, and this device is the first to come: the new one, without a gap', async () => {
+    put('board', NOTED('two'));
+    await open();
+    await until('the new one', async () => (await life())?.endsWith('two in'));
+    assert.equal(await life(), 'one in,extra in,one swap,two in', 'swapped in place, never taken down');
+    await until('the copy has it', () => page.evaluate(async () => (await probe.store.get('code')).some((m) => m.code.includes('two in'))));
+    mist.line('dead');
+    await open();
+    await until('from the copy', async () => await life() === 'two in,extra in');
+    mist.line('pass');
+    await page.waitForFunction(() => globalThis.probe?.here === 'yes', null, { timeout: 25000 });
+  });
+
+  await t.test('a module that was taken away does not come back from the copy', async () => {
+    drop('extra');
+    await open();
+    await until('it goes', async () => await life() === 'two in,extra in,extra remove');
+    await until('from the copy, too', async () => await codes() === 'board');
+  });
+
+  await t.test('while the backbone is broken the copy goes on, over a new connection, too', async () => {
+    await mist.pushCode('backbone', 'fill', 'throw new Error("on purpose")');
+    await mist.stopCore();
+    await mist.startCore();
+    await mist.linked();
+    await open();
+    await page.waitForFunction(() => globalThis.probe?.here === 'yes', null, { timeout: 25000 });
+    mist.line('dead');
+    await until('it is cut off', () => page.evaluate(() => probe.here === 'no'));
+    mist.line('pass');
+    await page.waitForFunction(() => globalThis.probe?.here === 'yes', null, { timeout: 25000 });
+    await wait(600);
+    assert.equal(await life(), 'two in');
+    // What the agent pushes by hand meanwhile is taken in after a moment.
+    const ep = (await mist.overview()).endpoints.find((e) => e.connected);
+    await mist.pushCode(ep.id, 'hand', NOTED('hand'));
+    await until('it is there', async () => await life() === 'two in,hand in');
+    assert.equal(await codes(), 'hand,board', 'and the copy stays whole');
+    put('board', NOTED('three'));
+    await mist.pushCode('backbone', 'fill', FILLER);
+    await until('it is repaired', async () => (await mist.overview()).backbone.modules[0].status?.ok);
+    await open();
+    await until('the new one', async () => (await life())?.endsWith('three in'));
+    assert.equal(await life(), 'hand in,two in,hand remove,two swap,three in');
+  });
+
+  await t.test('a backbone that takes its time: what it has given is there before it is done, and nothing is missing until then', async () => {
+    put('late', NOTED('late'));
+    await open();
+    await until('the copy knows it', async () => await codes() === 'board,late');
+    drop('late');
+    put('late', NOTED('later'));
+    put('board', NOTED('four'));
+    await open();
+    await until('the board', async () => (await life())?.endsWith('four in'));
+    assert.equal(await life(), 'three in,late in,three swap,four in');
+    assert.equal(await codes(), 'board,late');
+    await until('the rest', async () => (await life())?.endsWith('late swap,later in'));
   });
 });
 

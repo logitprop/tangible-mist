@@ -264,12 +264,14 @@ export function createStandIn(tab) {
     lines.in(async () => { if (await ask('in', data, to)) tab.deliver(data, to); });
   }
 
-  // modules: all that the host wants this tab to run.
-  function fromHost(modules, apply) {
+  // modules: all that the host wants this tab to run. kept: what runs from the copy while the
+  // host has not yet said everything; its names hold until then.
+  function fromHost(modules, kept, apply) {
     return lines.code(async () => {
-      named = new Map(await Promise.all(modules.map(async (m) => [m.name, await keyOf(m.code)])));
+      const names = await Promise.all(modules.map(async (m) => [m.name, await keyOf(m.code)]));
+      named = new Map([...kept.filter((m) => named.has(m.name)).map((m) => [m.name, named.get(m.name)]), ...names]);
       if (stored) await dev.put('fixed', 'named', [...named]).catch((err) => report(err, { phase: 'stand-in store' }));
-      if (await ask('code', modules.map((m) => ({ ...m })))) await apply();
+      if (await ask('code', [...modules, ...kept].map((m) => ({ ...m })))) await apply();
     });
   }
 
@@ -513,7 +515,6 @@ export function createStandIn(tab) {
     get keeps() { return keeps; },
     get identity() { return identity; },
     get ctx() { return inst?.ctx ?? null; },
-    named: (name) => named.get(name),
     shares,
     shareDone: (id) => dev.delete('shares', id),
   };

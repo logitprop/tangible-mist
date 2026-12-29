@@ -257,6 +257,15 @@ export class Wisp {
         if (m.ack?.startsWith('tab:')) this.taken.given.delete(m.ack);
         else this.link?.inbox.notKept(m.ack);
         break;
+      // The backbone is done with a new tab, and all it pushed there is on its way.
+      case 'joined': {
+        const ep = this.endpoints.get(m.endpoint);
+        if (!ep?.fresh) break;
+        delete ep.fresh;
+        this.save(null, ep);
+        if (ep.socket) sendTo(ep, { t: 'joined' });
+        break;
+      }
       case 'forward-join': this.log('endpoint.new', { endpoint: m.endpoint.id, identity: m.endpoint.identity, caps: m.endpoint.caps }); break;
       case 'notify': this.log('notify', { title: m.title, data: m.data, module: m.module }); break;
       case 'send': {
@@ -430,7 +439,10 @@ export class Wisp {
     if (isNew) {
       ep = { id: newId('e'), session: session.hash, identity: session.identity, caps: {}, modules: [], status: {}, created: new Date().toISOString() };
       this.endpoints.set(ep.id, ep);
+      // Until the backbone has set it up, the tab may go on with the copy its stand-in kept.
+      if (this.meta.standin) ep.fresh = true;
     }
+    const fresh = isNew || Boolean(ep.fresh);
     ep.socket = ws;
     ep.hidden = Boolean(hello.hidden);
     ep.frozen = false;
@@ -439,7 +451,6 @@ export class Wisp {
     ep.lastBeat = Date.now();
     ep.silent = false;
     ep.lastSeen = new Date().toISOString();
-    if (isNew) ep.modules = this.runningAlready(hello.running);
     this.save(null, ep);
     sendTo(ep, {
       t: 'welcome',
@@ -448,29 +459,16 @@ export class Wisp {
       push: this.webpush ? { key: this.webpush.vapid.publicKey } : null,
       modules: ep.modules.map((m) => ({ ...m, code: this.readCode('endpoint', m.name, m.version) })),
       standin: this.standIn(),
+      ...(ep.fresh ? { fresh: true } : {}),
     });
     // A join is the backbone's to report, like a message: the host's own record never wakes
     // anyone. Only a join nobody can handle, because the backbone is down, comes straight.
     this.log('endpoint.connected', { endpoint: ep.id, identity: ep.identity, caps: ep.caps, ...(isNew ? { new: true } : {}) }, { wake: false });
     this.toBackbone({ t: 'endpoints', endpoints: this.endpointList() });
-    if (!this.toBackbone({ t: 'join', endpoint: { ...summary(ep), isNew } }) && isNew) {
+    if (!this.toBackbone({ t: 'join', endpoint: { ...summary(ep), isNew: fresh } }) && isNew) {
       this.log('endpoint.new', { endpoint: ep.id, identity: ep.identity, caps: ep.caps, detail: 'backbone not running' });
     }
     return ep;
-  }
-
-  // A new tab may run modules already, from the copy a stand-in kept: they are its modules then,
-  // as if they had been pushed to it, and the backbone's onJoin finds them in e.modules. Only
-  // code that lies here under that number; the hash shows the tab has it, and asks for none.
-  runningAlready(list) {
-    const known = [];
-    for (const m of Array.isArray(list) ? list.slice(0, 50) : []) {
-      if (!NAME_RE.test(m?.name ?? '') || !Number.isSafeInteger(m.version) || known.some((k) => k.name === m.name)) continue;
-      let code;
-      try { code = this.readCode('endpoint', m.name, m.version); } catch { continue; }
-      if (hash(code) === m.sha) known.push({ name: m.name, version: m.version });
-    }
-    return known;
   }
 
   // How the wisp looks as an app, for its pages here and for its edge. Sharing needs a stand-in:
@@ -721,7 +719,7 @@ export class Wisp {
       endpoints: [...this.endpoints.values()].map((ep) => ({
         id: ep.id, identity: ep.identity, connected: Boolean(ep.socket), responsive: !ep.silent, hidden: Boolean(ep.hidden),
         frozen: Boolean(ep.frozen), asleep: Boolean(ep.asleep),
-        lastSeen: ep.lastSeen, caps: ep.caps, modules: withStatus(ep.modules, ep.status), ...(ep.standin ? { standin: ep.standin } : {}),
+        lastSeen: ep.lastSeen, caps: ep.caps, modules: withStatus(ep.modules, ep.status), ...(ep.standin ? { standin: ep.standin } : {}), ...(ep.fresh ? { fresh: true } : {}),
       })),
       ...(this.meta.standin ? { standin: this.meta.standin } : {}),
       push: Object.entries(Object.groupBy(this.subscriptions, (x) => x.identity?.name ?? x.endpointId)).map(([who, list]) => ({ who, subscriptions: list.length })),
